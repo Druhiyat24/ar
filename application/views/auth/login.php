@@ -11,6 +11,8 @@ if (!$TAMPILAN_BARU) {
 $aset  = base_url('assets/nds/');
 $salah = trim(strip_tags((string) $this->session->flashdata('message')));   // "Wrong username or password!"
 $next  = auth_next_aman($this->input->get_post('next'));                    // halaman sebelum sesi habis
+// edisi Desember/Natal: lapisnya di views/auth/login_natal.php (lihat helpers/tampilan_helper.php)
+$natal = (login_event() === 'natal');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -430,7 +432,8 @@ body.anim-kilau .mn3-tombol::after { animation: mn3-kilau 6s ease-in-out 2.4s in
 }
 </style>
 </head>
-<body class="anim-masuk anim-awan anim-garis anim-butir anim-kilau">
+<body class="anim-masuk anim-awan anim-garis anim-butir anim-kilau<?= $natal ? ' ntl' : '' ?>">
+<?php if ($natal) { $this->load->view('auth/login_natal'); } ?>
 
 <!-- hiasan latar -->
 <div class="mn3-hias mn3-awan1"></div>
@@ -479,7 +482,7 @@ body.anim-kilau .mn3-tombol::after { animation: mn3-kilau 6s ease-in-out 2.4s in
 
   <div class="mn3-panel">
 
-    <img class="mn3-logo" src="<?= $aset ?>logo.png" alt="NDS - Nirwana Digital Solution">
+    <img class="mn3-logo" src="<?= $natal ? base_url('assets/nds/natal/logo-putih.png') : $aset . 'logo.png' ?>" alt="NDS - Nirwana Digital Solution">
 
     <div class="mn3-modul">
       <i></i>

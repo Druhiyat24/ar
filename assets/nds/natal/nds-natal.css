@@ -1,0 +1,113 @@
+/* =====================================================================
+   SIDEBAR + NAVBAR NDS - EDISI DESEMBER / NATAL (kembaran
+   ap_dev/module/css/app-navbar-natal.css, disesuaikan dgn tata letak
+   AdminLTE ar_dev: sidebar di kiri, navbar di atas).
+
+   Dimuat views/templates/sidebar.php SESUDAH blok <style>-nya, hanya kalau
+   login_event() = 'natal' (helpers/tampilan_helper.php). Isi menu tidak
+   diubah. Gambar hiasannya SVG yang sama dgn ap_dev.
+   ===================================================================== */
+
+/* =====================================================================
+   NAVY HANYA DI SIDEBAR, NAVBAR TETAP PUTIH (keputusan pemakai 30 Nov 2026).
+   Hiasan putih (es, salju) tidak kelihatan di atas putih, jadi navbar
+   memakai hiasan BERWARNA: untaian daun cemara + lampu + pita merah
+   (nav-untaian.svg) dan kepingan salju biru muda (nav-salju-biru.svg) -
+   dibuat scratchpad nav_putih_svg.py. Es tetap ada, tapi hanya di brand
+   sidebar yang navy.
+   Tinggi brand & navbar TETAP 50px seperti biasa - versi 60px dinilai
+   pemakai terlalu besar; untaiannya yang diperkecil supaya muat.
+   ===================================================================== */
+.main-header.navbar {
+    background: url("nav-salju-biru.svg") repeat 0 0 / 340px 80px, #fff !important;
+}
+
+/* untaian daun cemara + lampu di tepi atas navbar */
+.main-header.navbar::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 17px;
+    pointer-events: none;
+    z-index: 2;
+    background: url("nav-untaian.svg") repeat-x 0 0 / auto 17px;
+}
+
+/* es di tepi atas brand sidebar (navy) */
+.main-sidebar::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 12px;
+    background: url("nav-es.svg") repeat-x 0 0 / auto 12px;
+    pointer-events: none;
+    z-index: 3;
+}
+
+/* ---------- ranting holly di pojok kanan atas brand ---------- */
+.main-sidebar::before {
+    content: "";
+    position: absolute;
+    right: 0; top: 0;
+    width: 64px; height: 50px;
+    background: url("nav-holly-kanan.svg") right top / auto 50px no-repeat;
+    pointer-events: none;
+    z-index: 4;
+}
+/* sidebar diciutkan: ruangnya cuma selebar ikon, holly disembunyikan
+   (muncul lagi kalau sidebar dibuka sementara dgn diarahkan mouse) */
+.sidebar-collapse .main-sidebar::before { display: none; }
+.sidebar-collapse .main-sidebar:hover::before { display: block; }
+
+/* ---------- topi salju di ikon logo ----------
+   <img> tidak punya ::before, jadi topinya ditempel di brand-link dan
+   diletakkan tepat di atas ikon (ikon 34x34, kiri 25px, atas 8px). */
+.brand-link::before {
+    content: "";
+    position: absolute;
+    left: 22px; top: 2px;
+    width: 40px; height: 11px;
+    background: url("nav-salju-logo.svg") center top / 100% 100% no-repeat;
+    pointer-events: none;
+    z-index: 1;
+}
+
+/* ---------- sidebar: kepingan salju samar di atas navy ---------- */
+.main-sidebar,
+.brand-link,
+.brand-link:hover {
+    background: url("nav-salju.svg") repeat 0 0 / 340px 80px, #0b1d4a !important;
+}
+
+/* ---------- dasar sidebar: hutan cemara bersalju ----------
+   Potongan dari latar login Natal (natal.webp), atasnya sudah dipudarkan ke
+   navy sidebar - dibuat scratchpad buat_cemara.py, 30 Nov 2026.
+   Hanya PC/laptop: di sana sidebar tetap setinggi layar. Di HP sidebar ikut
+   sepanjang halaman, jadi gambarnya bisa jatuh jauh di bawah. */
+@media (min-width: 992px) {
+    .main-sidebar {
+        background:
+            url("nav-salju.svg") repeat 0 0 / 340px 80px,
+            url("sidebar-cemara.webp") center bottom / 100% auto no-repeat,
+            #0b1d4a !important;
+    }
+    /* menu yang panjang tetap bisa digulir sampai di atas pepohonan */
+    .main-sidebar .sidebar nav { padding-bottom: 230px; }
+    /* tulisan menu yang kebetulan jatuh di atas pohon tetap terbaca */
+    .nav-sidebar .nav-link,
+    .nav-sidebar .nav-header { text-shadow: 0 1px 3px rgba(5, 15, 40, .85); }
+}
+
+/* ---------- topi Santa di ikon user (tombol Logout paling kanan) ----------
+   Ukuran & letak dalam em = ikut besar huruf ikonnya (sama dgn ap_dev). */
+.main-header .fa-user { position: relative; }
+.main-header .fa-user::after {
+    content: "";
+    position: absolute;
+    left: -.02em; top: -.52em;
+    width: .95em; height: .78em;
+    background: url("nav-topi-santa.svg") center / contain no-repeat;
+    transform: rotate(-8deg);
+    transform-origin: 45% 100%;
+    pointer-events: none;
+}

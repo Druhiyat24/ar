@@ -242,6 +242,10 @@
     font-size: 11px !important;
 }
 </style>
+<?php if (login_event() === 'natal') : ?>
+<!-- hiasan edisi Desember/Natal (helpers/tampilan_helper.php) -->
+<link rel="stylesheet" href="<?= base_url('assets/nds/natal/nds-natal.css'); ?>?v=<?= @filemtime(FCPATH . 'assets/nds/natal/nds-natal.css'); ?>">
+<?php endif; ?>
 
 <!-- Main Sidebar Container -->
 <aside class="main-sidebar elevation-4">
