@@ -9491,7 +9491,28 @@ function cari_list_reqdn($nomor_req)
 
              // $hasil = $this->db->query("SELECT attn,a.id,item itemdesc,nama_supp,no_po,CONCAT(sum(qty),' / ',price) header2, CONCAT(no_reff,' / ',seasons) header3, round(SUM(qty * price),2) total,no_bpb from req_dn a INNER JOIN req_dn_h b on b.no_req = a.no_req where b.id IN ('$nomor_req') and b.status != 'Cancel' GROUP BY item,seasons,no_reff,price");
 
- $hasil = $this->db->query("SELECT attn,a.id,item itemdesc,nama_supp,no_po,CONCAT(sum(qty),' / ',price) header2, CONCAT(no_reff,' / ',seasons) header3, round(SUM(qty * price),2) total,no_bpb from req_dn a INNER JOIN req_dn_h b on b.no_req = a.no_req where b.id IN ('$nomor_req') and b.status != 'Cancel' GROUP BY item,seasons,no_reff,price");
+ // SATU BARIS DN = SATU BPB.
+ //
+ // GROUP BY-nya dulu cuma item,seasons,no_reff,price - beberapa BPB dengan
+ // barang & harga yang sama lebur jadi SATU baris. Nomor BPB yang ikut
+ // tersimpan (kolom nm_memo di tbl_debitnote_det) cuma salah satunya, dan
+ // SELURUH nilainya nempel ke BPB itu saja.
+ //
+ // Yang membagi per BPB di report ap_dev/module/AP/other_receivable_report.php
+ // justru nm_memo itu (dicocokkan ke bpb.bpbno_int), jadi BPB yang lain tidak
+ // pernah kebagian nilainya. Mis. RQDN/NAG/1026/01051: dua BPB (06058 & 06484)
+ // jadi satu baris 46.980.000, semuanya tercatat atas BPB yang pertama.
+ //
+ // no_po ikut dipisah karena nomor PO-nya dipajang di barisnya (Header 3) -
+ // satu grup yang isinya dua PO cuma bisa menampilkan salah satunya.
+ //
+ // no_req ikut dipisah karena No Request boleh dipilih lebih dari satu
+ // sekaligus; tanpa ini barang & harga yang sama dari dua request ikut lebur,
+ // dan nama_supp-nya (dari req_dn_h) jadi tidak tentu ikut request yang mana.
+ //
+ // MIN(a.id): dipakai JS create_debitnote.php sebagai penanda baris supaya
+ // tidak dobel. Dengan MIN nilainya pasti, bukan baris sembarang dalam grup.
+ $hasil = $this->db->query("SELECT attn,MIN(a.id) id,item itemdesc,nama_supp,no_po,CONCAT(sum(qty),' / ',price) header2, CONCAT(no_reff,' / ',seasons) header3, round(SUM(qty * price),2) total,no_bpb from req_dn a INNER JOIN req_dn_h b on b.no_req = a.no_req where b.id IN ('$nomor_req') and b.status != 'Cancel' GROUP BY a.no_req,item,seasons,no_reff,price,a.no_bpb,a.no_po ORDER BY a.no_req,item,seasons,no_reff,price,a.no_bpb");
 
  return $hasil->result_array();
 
