@@ -1745,6 +1745,65 @@ private function jenis_potongan_alokasi($coa)
  *
  * Alokasi maupun baris yang berstatus CANCEL tidak ikut sama sekali.
  */
+/**
+ * Nomor dokumen mana saja yang ternyata Proforma Invoice.
+ *
+ * Dicek ke tabelnya, bukan ditebak dari bentuk nomornya. PI memang bernomor
+ * lima ruas (0001/D/L/NAG/1126) sementara invoice empat ruas, tapi yang
+ * menentukan tetap dokumennya sendiri, bukan pola nomornya.
+ */
+private function nomor_proforma_invoice(array $no_ref)
+{
+    if (empty($no_ref) || !$this->db->table_exists('tbl_invoice_proforma')) {
+        return array();
+    }
+
+    $esc = array_map(function ($v) { return "'" . $this->db->escape_str($v) . "'"; }, $no_ref);
+    $hasil = $this->db->query("
+        SELECT no_proforma_invoice FROM tbl_invoice_proforma
+         WHERE no_proforma_invoice IN (" . implode(',', $esc) . ")
+    ")->result_array();
+
+    $peta = array();
+    foreach ($hasil as $r) { $peta[trim((string) $r['no_proforma_invoice'])] = true; }
+    return $peta;
+}
+
+/**
+ * COA uang muka penjualan (DP/CBD) menurut master COA - penandanya sama
+ * dengan yang dipakai laporan Sub Ledger Uang Muka.
+ */
+private function coa_uang_muka_set()
+{
+    if (!$this->db->table_exists('mastercoa_v2')) { return array(); }
+
+    $hasil = $this->db->query("
+        SELECT no_coa FROM mastercoa_v2
+         WHERE IFNULL(inv_type, '') LIKE '%DP/CBD%'
+      GROUP BY no_coa
+    ")->result_array();
+
+    $peta = array();
+    foreach ($hasil as $r) { $peta[trim((string) $r['no_coa'])] = true; }
+    return $peta;
+}
+
+/**
+ * Baris alokasi yang isinya pelunasan UANG MUKA, bukan penagihan piutang.
+ *
+ * Uang muka belum jadi pendapatan dan belum pernah ada tagihannya, jadi
+ * tidak boleh ikut dihitung sebagai AR collection. Dua penandanya dipakai
+ * dua-duanya supaya tidak ada yang lolos:
+ *   - dokumen yang dilunasi sebuah Proforma Invoice, atau
+ *   - barisnya dibukukan ke COA uang muka (DP/CBD).
+ */
+private function baris_uang_muka(array $r, array $pi, array $coa_um)
+{
+    $ref = trim((string) $r['no_ref']);
+    if ($ref !== '' && isset($pi[$ref])) { return true; }
+    return isset($coa_um[trim((string) $r['coa'])]);
+}
+
 public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
 {
     $dari   = $this->db->escape_str($dari);
@@ -1755,6 +1814,10 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
         $saring = " AND a.customer = '" . $this->db->escape_str($id_customer) . "' ";
     }
 
+    // Alokasi yang sumbernya jurnal memorial (GM/...) bukan uang masuk:
+    // tidak ada bank yang menerima apa pun di situ, jadi tidak boleh ikut
+    // dihitung sebagai AR collection. Yang dihitung cuma yang betul-betul
+    // ada penerimaannya - BM/..., BBM/..., dan sejenisnya.
     $hasil = $this->db->query("
         SELECT a.no_alk, a.tgl_alk, a.customer AS id_customer,
                IFNULL(c.supplier, a.customer) AS customer,
@@ -1773,18 +1836,33 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
          WHERE a.tgl_alk BETWEEN '$dari' AND '$sampai'
            AND IFNULL(a.status, '') <> 'CANCEL'
            AND IFNULL(b.status, '') <> 'CANCEL'
+           AND TRIM(IFNULL(a.doc_number, '')) NOT LIKE 'GM/%'
            $saring
          ORDER BY a.no_alk, b.id
     ");
 
     // Dikelompokkan per nomor alokasi dulu - potongannya baru bisa dibagi
     // kalau seluruh baris satu alokasi sudah di tangan.
+    $semua = $hasil->result_array();
+
+    // Penanda pelunasan uang muka disiapkan sekali untuk seluruh periodenya,
+    // bukan per baris - dua query, bukan dua query per alokasi.
+    $refs = array();
+    foreach ($semua as $r) {
+        $ref = trim((string) $r['no_ref']);
+        if ($ref !== '' && $ref !== '-') { $refs[$ref] = true; }
+    }
+    $pi     = $this->nomor_proforma_invoice(array_keys($refs));
+    $coa_um = $this->coa_uang_muka_set();
+
     $per_alokasi = array();
     $no_invoices = array();
-    foreach ($hasil->result_array() as $r) {
+    foreach ($semua as $r) {
         $per_alokasi[$r['no_alk']][] = $r;
         $ref = trim((string) $r['no_ref']);
-        if ($ref !== '' && $ref !== '-') { $no_invoices[$ref] = true; }
+        if ($ref !== '' && $ref !== '-' && !$this->baris_uang_muka($r, $pi, $coa_um)) {
+            $no_invoices[$ref] = true;
+        }
     }
 
     // Satu query untuk seluruh periodenya, bukan per alokasi.
@@ -1798,6 +1876,15 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
         foreach ($isi as $r) {
             $ref = trim((string) $r['no_ref']);
             if ($ref !== '' && $ref !== '-') {
+                // Pelunasan uang muka tidak ikut jadi baris realisasi.
+                //
+                // Barisnya SENGAJA tetap ada di $isi: pemeriksaan $utuh di
+                // bawah membandingkan jumlah SELURUH baris alokasi dengan
+                // nilai alokasi yang terpakai. Kalau barisnya dibuang dari
+                // situ juga, alokasi campuran (sebagian uang muka, sebagian
+                // invoice) akan dianggap tidak utuh dan pembagian PPh-nya
+                // balik ke cara lama padahal tidak ada yang salah.
+                if ($this->baris_uang_muka($r, $pi, $coa_um)) { continue; }
                 $dokumen[] = $r;
             } else {
                 // Minus di tabelnya berarti dipotong; dibalik supaya kolom
