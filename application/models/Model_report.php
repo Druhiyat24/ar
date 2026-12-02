@@ -1746,22 +1746,40 @@ private function jenis_potongan_alokasi($coa)
  * Alokasi maupun baris yang berstatus CANCEL tidak ikut sama sekali.
  */
 /**
- * Nomor dokumen mana saja yang ternyata Proforma Invoice.
+ * Nomor dokumen mana saja yang ternyata PELUNASAN UANG MUKA - Proforma
+ * Invoice bertipe DP atau CBD saja.
  *
- * Dicek ke tabelnya, bukan ditebak dari bentuk nomornya. PI memang bernomor
- * lima ruas (0001/D/L/NAG/1126) sementara invoice empat ruas, tapi yang
- * menentukan tetap dokumennya sendiri, bukan pola nomornya.
+ * TIDAK semua isi tbl_invoice_proforma itu uang muka. Proforma biasa
+ * (type_pi 'PI' / 'PI NON SO') adalah draf invoice komersial yang nanti
+ * terbit dengan NOMOR YANG SAMA - mis. 0001/E/NAG/1026 ada di tabel
+ * proforma DAN jadi nomor invoice sungguhan. Kalau yang dicocokkan cuma
+ * nomornya, penagihan invoice betulan ikut terbuang dari realisasi:
+ * itu yang bikin tarikan bulanan kehilangan baris yang masih ada di
+ * tarikan mingguan sebelumnya.
+ *
+ * Tipenya dibaca dengan aturan yang sama dengan Model_nag::_sql_tipe_pi():
+ * kolom type_pi kalau memang ada isinya, kalau tidak dari ruas kedua
+ * nomornya (C = CBD, D = DP). Kolomnya yang menang, karena ada CBD yang
+ * nomornya tidak berruas C - mis. 0014/E/NAG/1026.
  */
-private function nomor_proforma_invoice(array $no_ref)
+private function nomor_pi_uang_muka(array $no_ref)
 {
     if (empty($no_ref) || !$this->db->table_exists('tbl_invoice_proforma')) {
         return array();
     }
 
+    $dari_nomor = "CASE SUBSTRING_INDEX(SUBSTRING_INDEX(no_proforma_invoice, '/', 2), '/', -1)"
+        . " WHEN 'C' THEN 'CBD' WHEN 'D' THEN 'DP' ELSE 'PI' END";
+    // Kolom type_pi baru ada sesudah migrasinya - sebelum itu bentuk
+    // nomornya yang dipakai.
+    $tipe = in_array('type_pi', $this->db->list_fields('tbl_invoice_proforma'))
+        ? "IFNULL(NULLIF(type_pi, ''), $dari_nomor)" : $dari_nomor;
+
     $esc = array_map(function ($v) { return "'" . $this->db->escape_str($v) . "'"; }, $no_ref);
     $hasil = $this->db->query("
         SELECT no_proforma_invoice FROM tbl_invoice_proforma
          WHERE no_proforma_invoice IN (" . implode(',', $esc) . ")
+           AND $tipe IN ('DP', 'CBD')
     ")->result_array();
 
     $peta = array();
@@ -1794,7 +1812,7 @@ private function coa_uang_muka_set()
  * Uang muka belum jadi pendapatan dan belum pernah ada tagihannya, jadi
  * tidak boleh ikut dihitung sebagai AR collection. Dua penandanya dipakai
  * dua-duanya supaya tidak ada yang lolos:
- *   - dokumen yang dilunasi sebuah Proforma Invoice, atau
+ *   - dokumen yang dilunasi Proforma Invoice DP/CBD, atau
  *   - barisnya dibukukan ke COA uang muka (DP/CBD).
  */
 private function baris_uang_muka(array $r, array $pi, array $coa_um)
@@ -1852,7 +1870,7 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
         $ref = trim((string) $r['no_ref']);
         if ($ref !== '' && $ref !== '-') { $refs[$ref] = true; }
     }
-    $pi     = $this->nomor_proforma_invoice(array_keys($refs));
+    $pi     = $this->nomor_pi_uang_muka(array_keys($refs));
     $coa_um = $this->coa_uang_muka_set();
 
     $per_alokasi = array();
