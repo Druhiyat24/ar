@@ -1746,26 +1746,88 @@ private function jenis_potongan_alokasi($coa)
  * Alokasi maupun baris yang berstatus CANCEL tidak ikut sama sekali.
  */
 /**
- * Nomor dokumen mana saja yang ternyata Proforma Invoice.
+ * Nomor dokumen mana saja yang ternyata PELUNASAN UANG MUKA - Proforma
+ * Invoice bertipe DP/CBD, MILIK CUSTOMER ITU SENDIRI, dan tidak CANCEL.
  *
- * Dicek ke tabelnya, bukan ditebak dari bentuk nomornya. PI memang bernomor
- * lima ruas (0001/D/L/NAG/1126) sementara invoice empat ruas, tapi yang
- * menentukan tetap dokumennya sendiri, bukan pola nomornya.
+ * Nomor saja TIDAK CUKUP untuk mengenali dokumen. Seri nomor proforma dan
+ * seri nomor invoice jalan sendiri-sendiri, jadi satu nomor bisa dipakai
+ * dua dokumen yang sama sekali tidak berhubungan: 0001/E/NAG/1026 adalah
+ * proforma GREAT GIANT senilai 43.635,04 yang sudah CANCEL, SEKALIGUS
+ * invoice KANMAX senilai 3.771,36 yang sah. Mencocokkan nomornya saja
+ * membuang penagihan betulan dari realisasi - itu yang bikin tarikan
+ * bulanan kehilangan baris yang masih ada di tarikan mingguan.
+ *
+ * Makanya yang dicocokkan bukan cuma nomor:
+ *   - customernya harus sama dengan customer alokasinya,
+ *   - proforma yang CANCEL tidak melunasi apa pun, dan
+ *   - tipenya harus DP/CBD; 'PI' / 'PI NON SO' itu draf invoice biasa.
+ *
+ * Tipenya dibaca dengan aturan yang sama dengan Model_nag::_sql_tipe_pi():
+ * kolom type_pi kalau memang ada isinya, kalau tidak dari ruas kedua
+ * nomornya (C = CBD, D = DP). Kolomnya yang menang, karena ada CBD yang
+ * nomornya tidak berruas C - mis. 0014/E/NAG/1026.
+ *
+ * Kuncinya 'customer|nomor', bukan nomornya saja.
  */
-private function nomor_proforma_invoice(array $no_ref)
+private function nomor_pi_uang_muka(array $no_ref)
 {
     if (empty($no_ref) || !$this->db->table_exists('tbl_invoice_proforma')) {
         return array();
     }
 
+    $dari_nomor = "CASE SUBSTRING_INDEX(SUBSTRING_INDEX(no_proforma_invoice, '/', 2), '/', -1)"
+        . " WHEN 'C' THEN 'CBD' WHEN 'D' THEN 'DP' ELSE 'PI' END";
+    // Kolom type_pi baru ada sesudah migrasinya - sebelum itu bentuk
+    // nomornya yang dipakai.
+    $tipe = in_array('type_pi', $this->db->list_fields('tbl_invoice_proforma'))
+        ? "IFNULL(NULLIF(type_pi, ''), $dari_nomor)" : $dari_nomor;
+
     $esc = array_map(function ($v) { return "'" . $this->db->escape_str($v) . "'"; }, $no_ref);
     $hasil = $this->db->query("
-        SELECT no_proforma_invoice FROM tbl_invoice_proforma
+        SELECT id_customer, no_proforma_invoice FROM tbl_invoice_proforma
          WHERE no_proforma_invoice IN (" . implode(',', $esc) . ")
+           AND IFNULL(status, '') <> 'CANCEL'
+           AND $tipe IN ('DP', 'CBD')
     ")->result_array();
 
     $peta = array();
-    foreach ($hasil as $r) { $peta[trim((string) $r['no_proforma_invoice'])] = true; }
+    foreach ($hasil as $r) {
+        $peta[trim((string) $r['id_customer']) . '|'
+            . trim((string) $r['no_proforma_invoice'])] = true;
+    }
+    return $peta;
+}
+
+/**
+ * Nomor dokumen mana saja yang ternyata INVOICE TERBIT milik customer itu -
+ * dokumen yang memang pernah ditagihkan.
+ *
+ * Ini pengaman di depan kedua penanda uang muka. Uang muka tidak pernah
+ * punya nomor invoice terbit, jadi kalau dokumennya invoice betulan milik
+ * customer itu, pelunasannya pasti AR collection - jangan dibuang hanya
+ * karena nomornya bertabrakan dengan nomor proforma orang lain, atau
+ * karena jurnalnya kebetulan menyentuh COA uang muka.
+ *
+ * Kuncinya 'customer|nomor', sama dengan nomor_pi_uang_muka().
+ */
+private function nomor_invoice_terbit(array $no_ref)
+{
+    if (empty($no_ref) || !$this->db->table_exists('tbl_book_invoice')) {
+        return array();
+    }
+
+    $esc = array_map(function ($v) { return "'" . $this->db->escape_str($v) . "'"; }, $no_ref);
+    $hasil = $this->db->query("
+        SELECT id_customer, no_invoice FROM tbl_book_invoice
+         WHERE no_invoice IN (" . implode(',', $esc) . ")
+           AND IFNULL(status, '') <> 'CANCEL'
+      GROUP BY id_customer, no_invoice
+    ")->result_array();
+
+    $peta = array();
+    foreach ($hasil as $r) {
+        $peta[trim((string) $r['id_customer']) . '|' . trim((string) $r['no_invoice'])] = true;
+    }
     return $peta;
 }
 
@@ -1794,13 +1856,20 @@ private function coa_uang_muka_set()
  * Uang muka belum jadi pendapatan dan belum pernah ada tagihannya, jadi
  * tidak boleh ikut dihitung sebagai AR collection. Dua penandanya dipakai
  * dua-duanya supaya tidak ada yang lolos:
- *   - dokumen yang dilunasi sebuah Proforma Invoice, atau
+ *   - dokumen yang dilunasi Proforma Invoice DP/CBD milik customer itu, atau
  *   - barisnya dibukukan ke COA uang muka (DP/CBD).
+ *
+ * Satu pengaman di depan keduanya: kalau nomornya ternyata invoice terbit
+ * milik customer itu, barisnya penagihan piutang - titik. Penanda mana pun
+ * tidak boleh membuang invoice yang sah.
  */
-private function baris_uang_muka(array $r, array $pi, array $coa_um)
+private function baris_uang_muka(array $r, array $pi, array $coa_um, array $inv = array())
 {
-    $ref = trim((string) $r['no_ref']);
-    if ($ref !== '' && isset($pi[$ref])) { return true; }
+    $ref   = trim((string) $r['no_ref']);
+    $kunci = trim((string) $r['id_customer']) . '|' . $ref;
+
+    if ($ref !== '' && isset($inv[$kunci])) { return false; }
+    if ($ref !== '' && isset($pi[$kunci]))  { return true; }
     return isset($coa_um[trim((string) $r['coa'])]);
 }
 
@@ -1852,15 +1921,16 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
         $ref = trim((string) $r['no_ref']);
         if ($ref !== '' && $ref !== '-') { $refs[$ref] = true; }
     }
-    $pi     = $this->nomor_proforma_invoice(array_keys($refs));
+    $pi     = $this->nomor_pi_uang_muka(array_keys($refs));
     $coa_um = $this->coa_uang_muka_set();
+    $inv    = $this->nomor_invoice_terbit(array_keys($refs));
 
     $per_alokasi = array();
     $no_invoices = array();
     foreach ($semua as $r) {
         $per_alokasi[$r['no_alk']][] = $r;
         $ref = trim((string) $r['no_ref']);
-        if ($ref !== '' && $ref !== '-' && !$this->baris_uang_muka($r, $pi, $coa_um)) {
+        if ($ref !== '' && $ref !== '-' && !$this->baris_uang_muka($r, $pi, $coa_um, $inv)) {
             $no_invoices[$ref] = true;
         }
     }
@@ -1884,7 +1954,7 @@ public function realisasi_alokasi($dari, $sampai, $id_customer = 'All')
                 // situ juga, alokasi campuran (sebagian uang muka, sebagian
                 // invoice) akan dianggap tidak utuh dan pembagian PPh-nya
                 // balik ke cara lama padahal tidak ada yang salah.
-                if ($this->baris_uang_muka($r, $pi, $coa_um)) { continue; }
+                if ($this->baris_uang_muka($r, $pi, $coa_um, $inv)) { continue; }
                 $dokumen[] = $r;
             } else {
                 // Minus di tabelnya berarti dipotong; dibalik supaya kolom
