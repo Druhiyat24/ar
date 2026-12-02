@@ -261,7 +261,7 @@ UNION ALL
             act_costing AS d ON a.id_cost = d.id INNER JOIN 
             masterproduct AS e ON d.id_product = e.id INNER JOIN
             mastersupplier f on f.id_supplier = c.id_supplier
-            WHERE c.not_sales is null AND (c.bppbdate < '2026-08-01' OR (c.bppbdate >= '2026-08-01' AND c.jenis_trans LIKE 'penjualan%')) and c.id_supplier != '1038' AND total_invoice is null and c.confirm = 'Y' and c.cancel = 'N' and LEFT(c.bppbno_int,2) = 'FG' and c.bppbdate BETWEEN '2020-01-01' and CURRENT_DATE() ) a left JOIN (select tanggal,rate from masterrate where v_codecurr = 'PAJAK' AND curr = 'USD' GROUP BY tanggal) b on b.tanggal = a.bppbdate) a GROUP BY customer) a WHERE a.total > 0 order by qty desc)) a GROUP BY customer, periode
+            WHERE c.not_sales is null AND (c.bppbdate < '2026-08-01' OR (c.bppbdate >= '2026-08-01' AND c.jenis_trans LIKE 'penjualan%')) and c.id_supplier != '1038' AND total_invoice is null and c.confirm = 'Y' and c.cancel = 'N' and LEFT(c.bppbno_int,2) = 'FG' and c.bppbdate BETWEEN '2020-01-01' and CURRENT_DATE() ) a left JOIN (select tanggal,rate from masterrate where v_codecurr = 'PAJAK' AND curr = 'USD' GROUP BY tanggal) b on b.tanggal = a.bppbdate) a GROUP BY customer, periode) a WHERE a.total > 0 order by qty desc)) a GROUP BY customer, periode
 						
 						UNION ALL
 						
@@ -271,7 +271,7 @@ SELECT 'sales_ytd_not_invoiced' jenis_data, periode, 'NAK' profit_center, id_cus
             c.curr, IFNULL(c.unit_bill_knitting,c.unit) AS uom, IFNULL(c.qty_bill_knitting,c.qty) qty, Round(IFNULL(c.price_bill_knitting,c.price),4) AS unit_price, ROUND(IFNULL(c.qty_bill_knitting,c.qty) * Round(IFNULL(c.price_bill_knitting,c.price),4), 4) AS total_price,  '' id_so, c.id AS id_bppb,if(c.grade = 'GRADE A','A','B') as grade
             FROM bppb c INNER JOIN 
             mastersupplier f on f.id_supplier = c.id_supplier
-            WHERE c.jenis_trans = 'Penjualan' and c.not_sales is null and c.id_supplier != '1038' AND (ISNULL(c.stat_inv) OR c.stat_inv = '' or c.stat_inv='0') AND c.cancel = 'N' and LEFT(c.bppbno_int,3) = 'OFC' and c.bppbdate BETWEEN '2020-01-01' and CURRENT_DATE() ) a left JOIN (select tanggal,rate from masterrate where v_codecurr = 'PAJAK' AND curr = 'USD' GROUP BY tanggal) b on b.tanggal = a.bppbdate) a GROUP BY customer, uom) a WHERE a.total > 0 order by qty desc
+            WHERE c.jenis_trans = 'Penjualan' and c.not_sales is null and c.id_supplier != '1038' AND (ISNULL(c.stat_inv) OR c.stat_inv = '' or c.stat_inv='0') AND c.cancel = 'N' and LEFT(c.bppbno_int,3) = 'OFC' and c.bppbdate BETWEEN '2020-01-01' and CURRENT_DATE() ) a left JOIN (select tanggal,rate from masterrate where v_codecurr = 'PAJAK' AND curr = 'USD' GROUP BY tanggal) b on b.tanggal = a.bppbdate) a GROUP BY customer, uom, periode) a WHERE a.total > 0 order by qty desc
      ) a GROUP BY customer, uom, periode order by qty desc)) a GROUP BY periode, profit_center, id_customer
 		 
 ON DUPLICATE KEY UPDATE
