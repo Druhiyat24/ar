@@ -5512,7 +5512,9 @@ public function simpan_invoice_detail_alo()
 public function load_invoice_detail_alo()
 {
         // $data['cost_center'] = $this->Model_nag->cari_cost();
-    $data =  $this->Model_nag->load_invoice_detail_alo();
+    // Customer yang sedang dialokasikan ikut dikirim layar: nomor PI bisa
+    // sama dengan nomor invoice milik orang lain.
+    $data =  $this->Model_nag->load_invoice_detail_alo($this->input->get('id_customer'));
     echo json_encode($data);
 }
 

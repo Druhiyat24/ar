@@ -6103,6 +6103,25 @@ function delete_invoice_detail_alo()
 
 function simpan_invoice_detail_alo($data)
 {
+    $data = (array) $data;
+
+    // jenis_ref = baris ini dipilih sebagai PI atau sebagai invoice.
+    // Nomornya saja tidak bisa dipakai membedakan: deret nomor Proforma
+    // Invoice dan deret nomor invoice jalan sendiri-sendiri dan sama-sama
+    // mulai 0001 tiap bulan, jadi satu nomor lazim dipakai dua dokumen.
+    // Kolomnya baru ada sesudah migrations/20261203 - selama belum,
+    // penandanya dibuang dulu supaya insert-nya tidak gagal.
+    $ada = $this->kolom_ada('tbl_alokasi_temp', 'jenis_ref');
+    foreach ($data as $i => $r) {
+        if (!is_array($r)) { continue; }
+        if (!$ada) { unset($data[$i]['jenis_ref']); continue; }
+        $j = isset($r['jenis_ref']) ? strtoupper(trim((string) $r['jenis_ref'])) : '';
+        // Yang tidak dikenali dikosongkan, bukan ditebak - baris kosong
+        // diperlakukan seperti sebelum ada kolom ini.
+        $data[$i]['jenis_ref'] = in_array($j, array('PI', 'INVOICE'), TRUE) ? $j : '';
+    }
+    if (!$data) { return 0; }
+
     $this->db->insert_batch('tbl_alokasi_temp', $data);
     return $this->db->insert_id();
 }
@@ -7264,8 +7283,14 @@ function pi_untuk_alokasi($dt_dari, $dt_sampai, $id_customer, $rate = 1)
  * yang nomornya kebetulan dipakai sebuah proforma ikut dibaca sebagai PI:
  * di layar bertanda "PI", dan - yang lebih berbahaya - COA-nya ikut berubah
  * jadi COA uang muka, sehingga jurnal alokasinya salah akun.
+ *
+ * Nomornya saja memang tidak cukup, karena satu customer pun bisa punya
+ * invoice 0001/L/NAG/1126 DAN proforma 0001/L/NAG/1126 sekaligus. Yang
+ * menentukan: penanda jenis yang dipilih di layar (jenis_ref). Baris yang
+ * belum punya penanda - isi lama, atau kolomnya belum ada - diperlakukan
+ * seperti dulu, tapi customernya tetap disaring.
  */
-function pi_baris_alokasi()
+function pi_baris_alokasi($id_customer = NULL)
 {
     if (!$this->db->table_exists('tbl_invoice_proforma')
         || !$this->db->table_exists('tbl_alokasi_temp')) {
@@ -7274,6 +7299,26 @@ function pi_baris_alokasi()
     $nilai = $this->_sql_nilai_dp('a');
     $dpp   = $this->_sql_nilai_pi_dpp('a');
     $tipe  = $this->_sql_tipe_pi('a');
+    $bind  = array();
+
+    // Baris yang jelas-jelas dipilih sebagai INVOICE tidak pernah jadi PI.
+    $jenis = $this->kolom_ada('tbl_alokasi_temp', 'jenis_ref')
+        ? " AND IFNULL(t.jenis_ref, '') <> 'INVOICE' " : '';
+
+    // Customernya ikut disaring, persis pi_untuk_alokasi(). Tanpa ini PI
+    // milik customer LAIN yang nomornya kebetulan sama ikut merebut baris
+    // invoice di layar ini.
+    $cust  = strtolower(trim((string) $id_customer));
+    $pihak = '';
+    if ($cust !== '' && $cust !== 'undefined' && $cust !== 'null' && $cust !== 'all') {
+        if ($this->kolom_ada('tbl_invoice_proforma', 'billed_to')) {
+            $pihak = ' AND (a.id_customer = ? OR a.billed_to = ?) ';
+            $bind  = array($id_customer, $id_customer);
+        } else {
+            $pihak = ' AND a.id_customer = ? ';
+            $bind  = array($id_customer);
+        }
+    }
 
     return $this->db->query("
         SELECT t.ref_number,
@@ -7297,11 +7342,13 @@ function pi_baris_alokasi()
      LEFT JOIN mastercoa_v2 ppn ON ppn.inv_type LIKE '%PPN INV%'
          WHERE IFNULL(a.status, '') LIKE '%APPROVED%'
            AND IFNULL(a.status, '') NOT LIKE 'CANCEL%'
+           $jenis
+           $pihak
       GROUP BY t.ref_number
         HAVING type_pi IN ('DP', 'CBD', 'PI NON SO')
-    ")->result_array();
+    ", $bind)->result_array();
 }
-function load_invoice_detail_alo()
+function load_invoice_detail_alo($id_customer = NULL)
 {
     $hasil = $this->db->query("SELECT a.ref_number, DATE_FORMAT(a.ref_date, '%Y-%m-%d') AS ref_date, if(a.due_date = '0000-00-00', '-',DATE_FORMAT(a.due_date, '%Y-%m-%d')) AS due_date, a.total, a.curr, a.eqp_idr, a.amount,b.no_coa,b.nama_coa,concat(b.no_coa,' ',b.nama_coa) as coa, b.profit_center
        FROM tbl_alokasi_temp a INNER JOIN
@@ -7323,8 +7370,10 @@ function load_invoice_detail_alo()
     // Invoice lama kadang belum punya no_coa - dilengkapi di sini supaya
     // barisnya tidak tampil tanpa COA dan jurnalnya ikut kosong.
     // Baris Proforma Invoice dipakai versi yang membawa COA PPN & porsi
-    // DPP-nya - jurnalnya dipecah di layar.
-    $baris = $this->_gabung_pi_alokasi($hasil->result_array(), $this->pi_baris_alokasi(), 'ref_number');
+    // DPP-nya - jurnalnya dipecah di layar. Customernya ikut, karena nomor
+    // PI bisa sama dengan nomor invoice milik orang lain.
+    $baris = $this->_gabung_pi_alokasi($hasil->result_array(),
+        $this->pi_baris_alokasi($id_customer), 'ref_number');
     return $this->_lengkapi_coa_baris_alokasi($baris);
 }
 
