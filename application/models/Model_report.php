@@ -1596,9 +1596,19 @@ public function save_history_projection_report($id_customer, $from, $to, $create
     // 1. Generate doc_number format PR/MMYY/NNNNN (reset tiap bulan)
     $mmyy = date('my', strtotime($from)); // e.g. "0625" untuk Juni 2025
 
+    /* Arsip cancel-nya ikut dihitung, jadi nomor yang pernah dibuang TIDAK
+       dipakai lagi. Kalau nomornya berulang: baris arsip dokumen lama
+       bentrok dengan dokumen baru (doc_number di _cancel itu kunci unik),
+       dan penjelasan selisih di tbl_realization_variance - kuncinya
+       doc_number + no_invoice - ikut nempel ke dokumen yang salah. */
+    $sumber = "SELECT doc_number FROM tbl_history_projection_h";
+    if ($this->db->table_exists('tbl_history_projection_h_cancel')) {
+        $sumber .= " UNION ALL SELECT doc_number FROM tbl_history_projection_h_cancel";
+    }
+
     $q = $this->db->query("
         SELECT IFNULL(MAX(CAST(SUBSTRING(doc_number, 9, 5) AS UNSIGNED)), 0) + 1 AS next_no
-        FROM tbl_history_projection_h
+        FROM ($sumber) x
         WHERE doc_number LIKE 'PR/$mmyy/%'
     ");
     $next_no    = (int)($q->row()->next_no ?? 1);
@@ -1699,23 +1709,94 @@ public function get_history_projection_list($from, $to)
 }
 
 
+/**
+ * Buang satu dokumen proyeksi dari daftar; salinannya disimpan dulu ke
+ * tabel _cancel.
+ *
+ * Salinannya TIDAK boleh "INSERT ... SELECT *". Tabel _cancel dibuat sekali
+ * saja (CREATE TABLE IF NOT EXISTS ... LIKE ...), jadi kolom yang menyusul
+ * ditambahkan ke tabel aslinya - doc_type, bank_acc, lalu data_harian -
+ * tidak ikut ke sana. Begitu jumlah kolomnya beda, MySQL menolak SELURUH
+ * perintahnya dengan error 1136 "Column count doesn't match value count";
+ * INSERT IGNORE tidak menolong, karena yang salah perintahnya, bukan
+ * barisnya. Dari situlah tombol Cancel berhenti di "Terjadi kesalahan saat
+ * menghapus" - dan karena INSERT-nya mentok duluan, dokumennya sendiri
+ * memang tidak ikut terhapus.
+ *
+ * Sekarang kolomnya disebut satu per satu, sebatas yang ada DI KEDUA tabel,
+ * dan hapusnya baru dikerjakan kalau salinannya betul-betul lengkap -
+ * semuanya dalam satu transaksi. Struktur _cancel yang ketinggalan
+ * dirapikan lewat migrate 20261203c_history_projection_cancel_kolom.sql;
+ * sebelum migrate itu jalan pun tombolnya sudah hidup, cuma kolom barunya
+ * belum ikut tersalin ke arsip.
+ */
 public function cancel_history_projection_report($doc_number)
 {
-    $doc_number = $this->db->escape_str($doc_number);
+    $doc_esc = $this->db->escape_str($doc_number);
 
-    // Pastikan tabel _cancel sudah ada (buat sekali jika belum)
+    /* Dibuat sekali kalau memang belum ada. DDL di MySQL meng-commit
+       diam-diam, jadi ini harus beres SEBELUM transaksinya dibuka. */
     $this->db->query("CREATE TABLE IF NOT EXISTS tbl_history_projection_h_cancel   LIKE tbl_history_projection_h");
     $this->db->query("CREATE TABLE IF NOT EXISTS tbl_history_projection_det_cancel LIKE tbl_history_projection_det");
 
-    // Copy data ke tabel _cancel sebelum dihapus
-    $this->db->query("INSERT IGNORE INTO tbl_history_projection_h_cancel   SELECT * FROM tbl_history_projection_h   WHERE doc_number = '$doc_number'");
-    $this->db->query("INSERT IGNORE INTO tbl_history_projection_det_cancel SELECT * FROM tbl_history_projection_det WHERE doc_number = '$doc_number'");
+    /* db_debug mati = query() balasnya FALSE, bukan objek hasil. */
+    $q   = $this->db->query("SELECT COUNT(*) AS n FROM tbl_history_projection_h
+                              WHERE doc_number = '$doc_esc'");
+    $ada = $q ? $q->row_array() : array();
+    if (empty($ada['n'])) { return FALSE; }
 
-    // Hapus dari tabel asli
-    $this->db->query("DELETE FROM tbl_history_projection_det WHERE doc_number = '$doc_number'");
-    $this->db->query("DELETE FROM tbl_history_projection_h   WHERE doc_number = '$doc_number'");
+    $this->db->trans_begin();
 
-    return $this->db->affected_rows() >= 0;
+    $tersalin = $this->salin_history_projection(
+                    'tbl_history_projection_h', 'tbl_history_projection_h_cancel', $doc_esc)
+             && $this->salin_history_projection(
+                    'tbl_history_projection_det', 'tbl_history_projection_det_cancel', $doc_esc);
+
+    if (!$tersalin) { $this->db->trans_rollback(); return FALSE; }
+
+    $this->db->query("DELETE FROM tbl_history_projection_det WHERE doc_number = '$doc_esc'");
+    $this->db->query("DELETE FROM tbl_history_projection_h   WHERE doc_number = '$doc_esc'");
+
+    if ($this->db->trans_status() === FALSE) {
+        $this->db->trans_rollback();
+        return FALSE;
+    }
+
+    $this->db->trans_commit();
+    return TRUE;
+}
+
+/**
+ * Salin baris satu dokumen ke tabel arsipnya, kolom per kolom.
+ *
+ * Kolom `id` sengaja tidak ikut - arsipnya punya nomor urut sendiri.
+ * Hasilnya dihitung ulang: kalau yang masuk kurang dari yang diminta
+ * (INSERT IGNORE menelan baris yang bentrok kunci unik, mis. nomor dokumen
+ * lama yang dulu sempat terpakai ulang), arsipnya tidak lengkap - jadi
+ * dilaporkan gagal, biar dokumennya dibiarkan apa adanya daripada hilang
+ * tanpa salinan.
+ */
+private function salin_history_projection($asal, $arsip, $doc_esc)
+{
+    $kolom = array_values(array_diff(
+        array_intersect($this->db->list_fields($asal), $this->db->list_fields($arsip)),
+        array('id')
+    ));
+    if (empty($kolom)) { return FALSE; }
+
+    $q = $this->db->query("SELECT COUNT(*) AS n FROM $asal WHERE doc_number = '$doc_esc'");
+    if (!$q) { return FALSE; }
+    $baris = $q->row_array();
+    $n = (int) (isset($baris['n']) ? $baris['n'] : 0);
+    if ($n === 0) { return TRUE; }
+
+    $daftar = '`' . implode('`, `', $kolom) . '`';
+    $ok = $this->db->query("
+        INSERT IGNORE INTO $arsip ($daftar)
+        SELECT $daftar FROM $asal WHERE doc_number = '$doc_esc'
+    ");
+
+    return $ok && (int) $this->db->affected_rows() === $n;
 }
 
 public function get_history_projection_detail($doc_number)

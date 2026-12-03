@@ -715,13 +715,18 @@ public function export_projection_report($id_customer = '', $from = '', $to = ''
 
         $doc_number = $this->input->post('doc_number');
         if (!$doc_number) {
-            echo json_encode(['status' => 'error', 'message' => 'Doc number tidak valid.']);
+            echo json_encode(['status' => 'error', 'message' => 'Invalid doc number.']);
             return;
         }
+        // Modelnya menyalin dulu ke tabel _cancel dan baru menghapus kalau
+        // salinannya lengkap, jadi 'gagal' di sini selalu berarti dokumennya
+        // masih utuh - bukan terhapus setengah.
         $result = $this->Model_report->cancel_history_projection_report($doc_number);
         echo json_encode($result
             ? ['status' => 'success']
-            : ['status' => 'error', 'message' => 'Gagal menghapus data.']
+            : ['status' => 'error',
+               'message' => 'Could not archive this document, so nothing was deleted. '
+                          . 'The history is still intact - please contact IT.']
         );
     }
 
