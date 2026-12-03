@@ -731,7 +731,7 @@ function render_detail_table(res) {
             <td ${tdStyle} text-align:right;">${fmt(r.collection_amount)}</td>`;
 
         dates.forEach(function(d) {
-            let val = (r.duedate_update === d) ? histNetAmount(r) : 0.00;
+            let val = histNilaiTgl(r, d);
             if (val !== 0) dateTotals[d] += val;
             tbody += `<td ${tdStyle} text-align:right;">${val !== 0 ? fmt(val) : 0.00}</td>`;
         });
@@ -783,6 +783,26 @@ function fmt(n) {
 // Receivable Amount dari nilai penuh invoice, sedangkan amount_idr-nya sudah
 // memperhitungkan alokasi - rasio PPh-nya sama, jadi hasilnya tetap benar.
 // Samakan dengan export_history_projection_excel.php / _pdf.php.
+/* Nilai kolom tanggal = POTRET yang disimpan waktu dokumennya dibuat
+   (data_harian). Kolom harian di laporan juga memuat alokasi yang
+   benar-benar diterima untuk invoice yang jatuh temponya di luar periode -
+   itu sumbernya tbl_alokasi, jadi tidak bisa dihitung ulang dari baris
+   proyeksinya. Dulu ditebak dari duedate_update saja, dan bagian itu hilang
+   begitu dokumennya dibuka lagi.
+
+   Dokumen yang dibuat sebelum migrations/20261203b belum punya potretnya -
+   di situ dipakai cara lama. */
+function histNilaiTgl(r, d) {
+    if (r.data_harian) {
+        try {
+            const peta = typeof r.data_harian === 'string'
+                ? JSON.parse(r.data_harian) : r.data_harian;
+            if (peta && typeof peta === 'object') { return Number(peta[d] || 0); }
+        } catch (e) { /* potretnya rusak - jatuh ke cara lama */ }
+    }
+    return (r.duedate_update === d) ? histNetAmount(r) : 0.00;
+}
+
 function histNetAmount(r) {
     let amt = parseFloat(r.amount_idr || 0);
     let ti  = parseFloat(r.total_invoice || 0);

@@ -11,19 +11,7 @@ foreach ($period as $dt) {
     $all_dates[] = $dt->format('Y-m-d');
 }
 
-// Hanya tampilkan tanggal yang benar-benar ada data di detail
-$dates_with_data = [];
-foreach ($all_dates as $dt) {
-    foreach ($detail as $r) {
-        if ($r['duedate_update'] === $dt) {
-            $dates_with_data[] = $dt;
-            break;
-        }
-    }
-}
-
 $total_days = count($all_dates);
-$show_dates = $dates_with_data; // kolom yang ditampilkan (sparse)
 
 // Nilai kolom tanggal = Collection Amount, dihitung amount_idr x (collection /
 // total invoice) supaya history lama (Receivable Amount-nya dari nilai penuh
@@ -32,6 +20,30 @@ $netAmount = function ($r) {
     $ti = (float) $r['total_invoice'];
     return $ti != 0 ? (float) $r['amount_idr'] * (float) $r['collection_amount'] / $ti : (float) $r['amount_idr'];
 };
+
+// Lihat keterangan yang sama di export_history_projection_excel.php: nilainya
+// potret yang disimpan waktu dokumennya dibuat, bukan hitungan ulang.
+$nilaiTgl = function ($r, $dt) use ($netAmount) {
+    if (isset($r['data_harian']) && $r['data_harian'] !== '' && $r['data_harian'] !== null) {
+        $peta = json_decode($r['data_harian'], true);
+        if (is_array($peta)) { return isset($peta[$dt]) ? (float) $peta[$dt] : 0.0; }
+    }
+    return ($r['duedate_update'] === $dt) ? $netAmount($r) : 0.0;
+};
+
+// Hanya tampilkan tanggal yang benar-benar ada isinya. Penentunya nilai
+// kolomnya, bukan jatuh temponya saja: tanggal yang isinya cuma realisasi
+// invoice jatuh tempo di luar periode dulu ikut tersembunyi.
+$dates_with_data = [];
+foreach ($all_dates as $dt) {
+    foreach ($detail as $r) {
+        if ($nilaiTgl($r, $dt) != 0) {
+            $dates_with_data[] = $dt;
+            break;
+        }
+    }
+}
+$show_dates = $dates_with_data; // kolom yang ditampilkan (sparse)
 ?>
 <style>
     body  { font-family: Arial; font-size: 7.5pt; }
@@ -128,7 +140,7 @@ $netAmount = function ($r) {
             <td class="text-right"><?= number_format((float)$r['collection_amount'], 2); ?></td>
 
             <?php foreach ($show_dates as $dt):
-                $val = ($r['duedate_update'] === $dt) ? $netAmount($r) : 0;
+                $val = $nilaiTgl($r, $dt);
             ?>
             <td class="text-right"><?= $val != 0 ? number_format($val, 2) : ''; ?></td>
             <?php endforeach; ?>
@@ -164,7 +176,7 @@ $netAmount = function ($r) {
             <?php foreach ($show_dates as $dt):
                 $sub = 0;
                 foreach ($detail as $r) {
-                    if ($r['duedate_update'] === $dt) $sub += $netAmount($r);
+                    $sub += $nilaiTgl($r, $dt);
                 }
             ?>
             <td class="bg-proj text-right" style="font-weight:bold;"><?= $sub != 0 ? number_format($sub, 2) : ''; ?></td>

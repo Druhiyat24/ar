@@ -1540,6 +1540,57 @@ INNER JOIN (SELECT d.no_invoice, MAX(d.id) AS max_id FROM tbl_duedate_update_det
 }
 
 
+/**
+ * Tanggal kolom harian sebuah dokumen proyeksi - satu kolom per hari,
+ * deret yang sama dengan yang dibuat query laporannya.
+ */
+private function tanggal_kolom_proyeksi($dari, $sampai)
+{
+    $a = strtotime((string) $dari);
+    $b = strtotime((string) $sampai);
+    if (!$a || !$b || $b < $a) { return array(); }
+
+    $tgl = array();
+    // Batasnya sekadar penjaga kalau tanggalnya ngawur - dokumen proyeksi
+    // paling panjang sebulan.
+    for ($i = 0; $i < 400; $i++) {
+        $t = strtotime("+$i day", $a);
+        if ($t > $b) { break; }
+        $tgl[] = date('Y-m-d', $t);
+    }
+    return $tgl;
+}
+
+/**
+ * Nilai kolom tanggal satu baris proyeksi, dipetakan ke tanggalnya.
+ *
+ * Kolom harian di laporan (data1, data2, ...) dihitung DUA aturan di SQL:
+ *   1. jatuh temponya (duedate_update) persis di tanggal itu - nilai
+ *      tagihan yang diproyeksikan masuk, dan
+ *   2. jatuh temponya DI LUAR periode - yang dipakai alokasi yang
+ *      BENAR-BENAR diterima di tanggal itu.
+ *
+ * Aturan kedua tidak bisa dihitung ulang dari isi tbl_history_projection_det:
+ * sumbernya tbl_alokasi, bukan baris proyeksinya. Dulu tampilan history
+ * menebak dari duedate_update saja, jadi seluruh bagian aturan 2 lenyap
+ * begitu dokumennya dibuka lagi - kolom 1 Des yang di laporan berisi
+ * 8.204.417.287,50 jadi kosong, dan 2 Des susut 8.276.928,00.
+ *
+ * Makanya nilainya DISALIN waktu disimpan, sama seperti doc_type & bank_acc:
+ * isi tabel ini potret, bukan hitungan ulang. Yang nol tidak ikut disimpan.
+ */
+private function peta_harian_proyeksi(array $r, array $tanggal)
+{
+    $peta = array();
+    foreach ($tanggal as $i => $tgl) {
+        $kolom = 'data' . ($i + 1);
+        if (!isset($r[$kolom])) { continue; }
+        $v = round((float) $r[$kolom], 4);
+        if ($v != 0) { $peta[$tgl] = $v; }
+    }
+    return $peta;
+}
+
 public function save_history_projection_report($id_customer, $from, $to, $created_by, $type = 'daily')
 {
     // 1. Generate doc_number format PR/MMYY/NNNNN (reset tiap bulan)
@@ -1575,6 +1626,10 @@ public function save_history_projection_report($id_customer, $from, $to, $create
         // yang sudah ter-pull tapi migrasinya belum jalan akan membuat
         // tombol Save mati total.
         $punya_kolom_baru = $this->db->field_exists('doc_type', 'tbl_history_projection_det');
+        // Nilai kolom harian ikut disalin - lihat peta_harian_proyeksi().
+        // Kolomnya baru ada sesudah migrations/20261203b.
+        $punya_harian = $this->db->field_exists('data_harian', 'tbl_history_projection_det');
+        $tanggal      = $this->tanggal_kolom_proyeksi($from, $to);
 
         $batch = [];
         foreach ($rows as $r) {
@@ -1604,10 +1659,15 @@ public function save_history_projection_report($id_customer, $from, $to, $create
                 'total_invoice'     => $r['total_invoice'],
                 'income_tax_23'     => $r['income_tax_23'],
                 'collection_amount' => $r['collection_amount'],
+                'data_harian'       => json_encode($this->peta_harian_proyeksi($r, $tanggal)),
             ];
         }
         if (!$punya_kolom_baru) {
             foreach ($batch as &$b) { unset($b['doc_type'], $b['bank_acc']); }
+            unset($b);
+        }
+        if (!$punya_harian) {
+            foreach ($batch as &$b) { unset($b['data_harian']); }
             unset($b);
         }
         $this->db->insert_batch('tbl_history_projection_det', $batch);

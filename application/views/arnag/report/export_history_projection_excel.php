@@ -23,6 +23,22 @@ $netAmount = function ($r) {
     $ti = (float) $r['total_invoice'];
     return $ti != 0 ? (float) $r['amount_idr'] * (float) $r['collection_amount'] / $ti : (float) $r['amount_idr'];
 };
+
+// Nilai kolom tanggal diambil dari POTRET yang disimpan waktu dokumennya
+// dibuat (data_harian). Dihitung ulang di sini tidak bisa: kolom harian di
+// laporan juga memuat alokasi yang benar-benar diterima untuk invoice yang
+// jatuh temponya di luar periode, dan itu sumbernya tbl_alokasi.
+//
+// Dokumen yang dibuat SEBELUM migrations/20261203b belum punya potretnya -
+// untuk itu dipakai cara lama, yang cuma mengenali baris yang jatuh temponya
+// di dalam periode.
+$nilaiTgl = function ($r, $dt) use ($netAmount) {
+    if (isset($r['data_harian']) && $r['data_harian'] !== '' && $r['data_harian'] !== null) {
+        $peta = json_decode($r['data_harian'], true);
+        if (is_array($peta)) { return isset($peta[$dt]) ? (float) $peta[$dt] : 0.0; }
+    }
+    return ($r['duedate_update'] === $dt) ? $netAmount($r) : 0.0;
+};
 ?>
 <!DOCTYPE html>
 <html>
@@ -117,7 +133,7 @@ $netAmount = function ($r) {
             <td class="number"><?= number_format((float)$r['collection_amount'], 2); ?></td>
 
             <?php foreach ($dates as $dt):
-                $val = ($r['duedate_update'] === $dt) ? $netAmount($r) : 0;
+                $val = $nilaiTgl($r, $dt);
             ?>
             <td class="number"><?= $val != 0 ? number_format($val, 2) : 0; ?></td>
             <?php endforeach; ?>
@@ -157,7 +173,7 @@ $netAmount = function ($r) {
             <?php foreach ($dates as $dt):
                 $sub = 0;
                 foreach ($detail as $r) {
-                    if ($r['duedate_update'] === $dt) $sub += $netAmount($r);
+                    $sub += $nilaiTgl($r, $dt);
                 }
             ?>
             <td class="number" style="background-color:#90EE90; font-weight:bold;"><?= number_format($sub, 2); ?></td>
