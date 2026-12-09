@@ -8376,18 +8376,80 @@ function update_memo_det($dn_number, $id_memodet)
 }
 
 
+/**
+ * Baris Export Excel di List Debit Note.
+ *
+ * Kolom Description-nya tidak lagi dicetak mentah: deskripsi barisnya
+ * disambung dengan NOMOR SHIPMENT INVOICE-nya sendiri, jadi
+ * "EMB (TFKC26110199)".
+ *
+ * Nomor itu tidak punya kolom sendiri. Debit Note memakai lima kolom bebas -
+ * JUDULNYA disimpan di tbl_debitnote_h.header1..header5, ISINYA di
+ * tbl_debitnote_det.header1..header5 - dan letak "Shipment Invoice" berpindah
+ * mengikuti bentuk DN-nya: di DN export biasanya kolom 1, di DN memo kolom 3.
+ * Jadi yang dicari JUDULNYA, bukan nomor kolomnya.
+ *
+ * Sebagian besar DN memang tidak punya kolom itu sama sekali (judulnya PO,
+ * AWB, Invoice Number, ...) - deskripsinya dibiarkan apa adanya.
+ */
 function excel_debit_note($dt_dari_inv, $dt_sampai_inv, $id_customer)
 {
+    $dari   = $this->db->escape_str($dt_dari_inv);
+    $sampai = $this->db->escape_str($dt_sampai_inv);
+    // Satu-satunya beda dua cabang lama cuma saringan consignee-nya.
+    $saring = $id_customer == "all_customer" ? ''
+        : " AND a.customer = '" . $this->db->escape_str($id_customer) . "'";
 
-    if ($id_customer == "all_customer") {
-        $hasil = $this->db->query("SELECT * FROM (SELECT c.id,a.no_dn,a.tgl_dn,a.attn,b.Supplier consignee,c.supplier,c.supplier_invoice,a.from_curr,a.to_curr,format(c.value,2) amount,format(c.rate,2) rate,format(c.amount,2) eqv_idr,c.deskripsi,a.status from tbl_debitnote_h a INNER JOIN mastersupplier b on b.Id_Supplier = a.customer INNER JOIN tbl_debitnote_det c on c.no_dn = a.no_dn where a.status != 'Cancel' and a.tgl_dn BETWEEN '$dt_dari_inv' AND '$dt_sampai_inv' GROUP BY c.id order by c.id asc) a left join
+    $hasil = $this->db->query("SELECT * FROM (SELECT c.id,a.no_dn,a.tgl_dn,a.attn,b.Supplier consignee,c.supplier,c.supplier_invoice,a.from_curr,a.to_curr,format(c.value,2) amount,format(c.rate,2) rate,format(c.amount,2) eqv_idr,c.deskripsi,a.status,a.header1 jdl1,a.header2 jdl2,a.header3 jdl3,a.header4 jdl4,a.header5 jdl5,c.header1 isi1,c.header2 isi2,c.header3 isi3,c.header4 isi4,c.header5 isi5 from tbl_debitnote_h a INNER JOIN mastersupplier b on b.Id_Supplier = a.customer INNER JOIN tbl_debitnote_det c on c.no_dn = a.no_dn where a.status != 'Cancel' and a.tgl_dn BETWEEN '$dari' AND '$sampai'$saring GROUP BY c.id order by c.id asc) a left join
             (SELECT no_dn nodn,IF(nodn is null,'OTHER','MEMO') type_dn from (select DISTINCT a.no_dn,b.no_dn nodn from tbl_debitnote_det a left join memo_det b on a.no_dn = b.no_dn) a) b on b.nodn = a.no_dn");
-        return $hasil->result_array();
-    } else {
-        $hasil = $this->db->query("SELECT * FROM (SELECT c.id,a.no_dn,a.tgl_dn,a.attn,b.Supplier consignee,c.supplier,c.supplier_invoice,a.from_curr,a.to_curr,format(c.value,2) amount,format(c.rate,2) rate,format(c.amount,2) eqv_idr,c.deskripsi,a.status from tbl_debitnote_h a INNER JOIN mastersupplier b on b.Id_Supplier = a.customer INNER JOIN tbl_debitnote_det c on c.no_dn = a.no_dn where a.status != 'Cancel' and a.tgl_dn BETWEEN '$dt_dari_inv' AND '$dt_sampai_inv' AND a.customer = '$id_customer' GROUP BY c.id order by c.id asc) a left join
-            (SELECT no_dn nodn,IF(nodn is null,'OTHER','MEMO') type_dn from (select DISTINCT a.no_dn,b.no_dn nodn from tbl_debitnote_det a left join memo_det b on a.no_dn = b.no_dn) a) b on b.nodn = a.no_dn");
-        return $hasil->result_array();
+
+    $baris = $hasil->result_array();
+    foreach ($baris as &$r) {
+        $r['deskripsi'] = $this->_dn_deskripsi_shipment($r);
+        // Kolom bantunya tidak ikut keluar - cetakannya tidak memakainya.
+        for ($i = 1; $i <= 5; $i++) {
+            unset($r['jdl' . $i], $r['isi' . $i]);
+        }
     }
+    unset($r);
+    return $baris;
+}
+
+/**
+ * Deskripsi satu baris Export Excel Debit Note + nomor shipment invoice-nya.
+ *
+ * Tiga hal yang sengaja TIDAK disambung:
+ *
+ * - Deskripsi kosong dibiarkan kosong. Baris lanjutan satu memo memang tidak
+ *   menulis deskripsi lagi; menempelkan nomor invoice sendirian di situ cuma
+ *   membuat kolomnya penuh ulangan.
+ * - DN yang tidak punya kolom "Shipment Invoice", atau nomornya belum diisi.
+ * - Deskripsi yang nomornya SUDAH diketik sendiri oleh pembuat DN - supaya
+ *   tidak jadi "EMB (TFKC26110199) (TFKC26110199)".
+ */
+private function _dn_deskripsi_shipment($baris)
+{
+    $deskripsi = trim((string) $baris['deskripsi']);
+    if ($deskripsi === '') {
+        return (string) $baris['deskripsi'];
+    }
+
+    $shipment = '';
+    for ($i = 1; $i <= 5; $i++) {
+        $judul = isset($baris['jdl' . $i]) ? (string) $baris['jdl' . $i] : '';
+        $judul = strtoupper(preg_replace('/\s+/', ' ', trim($judul)));
+        if ($judul === 'SHIPMENT INVOICE') {
+            $shipment = isset($baris['isi' . $i]) ? trim((string) $baris['isi' . $i]) : '';
+            break;
+        }
+    }
+
+    if ($shipment === '' || $shipment === '-'
+        || stripos($deskripsi, $shipment) !== FALSE) {
+        return $deskripsi;
+    }
+
+    return $deskripsi . ' (' . $shipment . ')';
 }
 
 function cari_dn_appv($dt_dari_inv, $dt_sampai_inv)
