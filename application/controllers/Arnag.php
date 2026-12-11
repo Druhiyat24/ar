@@ -5620,7 +5620,7 @@ public function upload_dn_doc()
     if (!preg_match('/^[a-f0-9]{32}$/', $upload_id) || $ukuran <= 0 || $offset < 0 || $offset >= $ukuran) {
         return $this->_dn_doc_json(false, 'Invalid upload request.');
     }
-    if (!in_array($ext, array('pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp'), true)) {
+    if (!in_array($ext, self::DN_DOC_EXT, true)) {
         return $this->_dn_doc_json(false, 'Only PDF and image files are allowed.');
     }
     if (!$potongan || is_array($potongan['name'])) {
@@ -5760,6 +5760,287 @@ private function _ini_ke_byte($nilai)
             $angka *= 1024;
     }
     return $angka > 0 ? $angka : PHP_INT_MAX;
+}
+
+// ── Tarik lampiran dari Request DN & Memo ────────────────────────────────────
+// Request DN dan Memo sudah punya lampiran sendiri di aplikasi asalnya (AP:
+// req_dn_dok, SIGNAL BIT/erp: memo_file). Begitu Debit Note tersimpan,
+// lampiran itu DISALIN ke uploads/debitnote/ milik AR - berkas fisiknya, bukan
+// tautan, supaya DN tetap punya buktinya walau berkas di sana nanti dihapus
+// atau foldernya dibersihkan.
+//
+// Yang menarik berkasnya SERVER AR, bukan browser pemakai. Jadi pemakai tidak
+// perlu bisa membuka alamat aplikasi asalnya sama sekali - sesudah tersalin,
+// lampirannya dibuka dari AR sendiri lewat lihat_dn_doc seperti lampiran yang
+// diunggah tangan.
+//
+// Tempat berkasnya diatur di application/config/dok_sumber.php (folder dulu
+// kalau satu server, kalau tidak lewat HTTP). Penandanya di kolom sumber /
+// sumber_ref / sumber_id, dibuat lewat
+// migrations/20261210c_debitnote_doc_sumber.sql.
+
+/** Jenis berkas yang boleh jadi lampiran DN - sama dengan upload manual. */
+const DN_DOC_EXT = array('pdf', 'jpg', 'jpeg', 'png', 'gif', 'webp');
+
+/** Content-Type tiap jenis itu, dipakai waktu berkasnya dialirkan ke layar. */
+const DN_DOC_MIME = array('pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
+    'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp');
+
+/**
+ * Daftar lampiran yang bisa ditarik, untuk dipajang di layar Create DN sebelum
+ * disimpan. Tidak mengubah apa pun.
+ */
+public function dn_lampiran_sumber()
+{
+    if (!$this->session->userdata('username')) {
+        echo json_encode(array('status' => FALSE, 'message' => 'Session expired, please log in again.'));
+        return;
+    }
+
+    $no_dn = trim((string) $this->input->post('no_dn'));
+    $calon = $this->Model_nag->dn_lampiran_sumber(
+        $no_dn,
+        (array) $this->input->post('id_req'),
+        (array) $this->input->post('id_memo_det')
+    );
+
+    // Mode edit / mode dokumen: yang sudah pernah ditarik tidak ditawarkan lagi.
+    $sudah = array();
+    if ($no_dn !== '') {
+        $id_dn = $this->Model_nag->cari_id_debitnote($no_dn);
+        if ($id_dn) {
+            $sudah = $this->Model_nag->dn_doc_sumber_terpakai($id_dn);
+        }
+    }
+
+    $this->load->library('dok_luar');
+
+    $data = array();
+    foreach ($calon as $c) {
+        $kunci = $c['sumber'] . ':' . $c['id'];
+        $ext   = strtolower(pathinfo($c['nama'], PATHINFO_EXTENSION));
+        $data[] = array(
+            'kunci'   => $kunci,
+            'sumber'  => $c['sumber'],
+            'ref'     => $c['ref'],
+            'nama'    => $c['nama'],
+            'oleh'    => $c['oleh'],
+            'tanggal' => $c['tanggal'],
+            'ada'     => isset($sudah[$kunci]),
+            // Lampiran memo lama ada yang .rar / .xlsx - tidak bisa dibuka di
+            // penampil DN, jadi tidak ikut ditarik dan alasannya ditulis.
+            'bisa'    => in_array($ext, self::DN_DOC_EXT, TRUE),
+            'ext'     => $ext,
+            // 0 kalau berkasnya cuma bisa dijangkau lewat HTTP - layarnya
+            // menampilkan nomor sumbernya sebagai ganti ukuran.
+            'ukuran'  => $this->dok_luar->ukuran($c['jenis'], $c['fisik']),
+            // Pratinjau sebelum DN disimpan: berkasnya dialirkan server AR,
+            // jadi pemakai tidak perlu bisa membuka alamat aplikasi asalnya.
+            'url'     => base_url('arnag/lihat_dok_sumber/' . $c['jenis'] . '/' . (int) $c['id']),
+        );
+    }
+
+    echo json_encode(array(
+        'status' => TRUE,
+        'siap'   => $this->Model_nag->dn_doc_kolom_sumber_siap(),
+        'data'   => $data,
+    ));
+}
+
+/**
+ * Salin lampiran terpilih ke Debit Note yang baru tersimpan.
+ *
+ * Dipanggil layar Create DN sesudah nomor DN final ada, sebelum upload
+ * berkas yang dipilih tangan. Gagal di satu berkas tidak menghentikan yang
+ * lain - DN-nya sendiri sudah tersimpan, jadi yang penting pemakai tahu mana
+ * yang tidak ikut.
+ */
+public function tarik_dn_doc()
+{
+    if (!$this->session->userdata('username')) {
+        return $this->_dn_doc_json(FALSE, 'Session expired, please log in again.');
+    }
+    if (!$this->Model_nag->dn_doc_tabel_siap()) {
+        return $this->_dn_doc_json(FALSE, 'Supporting document table is not ready yet.', array('code' => 'table_missing'));
+    }
+    if (!$this->Model_nag->dn_doc_kolom_sumber_siap()) {
+        return $this->_dn_doc_json(FALSE, 'Attachments from Request DN / Memo cannot be pulled yet - '
+            . 'migrations/20261210c_debitnote_doc_sumber.sql has not been run on this database.',
+            array('code' => 'column_missing'));
+    }
+
+    $no_dn = trim((string) $this->input->post('no_dn'));
+    $id_dn = ($no_dn !== '') ? $this->Model_nag->cari_id_debitnote($no_dn) : null;
+    if (!$id_dn) {
+        return $this->_dn_doc_json(FALSE, 'Debit note not found.');
+    }
+    $status_dn = $this->Model_nag->dn_doc_status_dn($id_dn);
+    if (!$this->Model_nag->dn_doc_bisa_diubah($status_dn)) {
+        return $this->_dn_doc_json(FALSE, 'This debit note is already ' . strtolower((string) $status_dn)
+            . ' - its documents can no longer be changed.');
+    }
+
+    $calon = $this->Model_nag->dn_lampiran_sumber(
+        $no_dn,
+        (array) $this->input->post('id_req'),
+        (array) $this->input->post('id_memo_det')
+    );
+    $sudah = $this->Model_nag->dn_doc_sumber_terpakai($id_dn);
+
+    // 'pilih' tidak dikirim sama sekali = tarik semuanya. Dikirim (walau
+    // kosong) = cuma yang disebut. Dibedakan supaya halaman lama yang masih
+    // nyangkut di cache browser tetap berjalan, bukan diam-diam tidak menarik
+    // apa pun.
+    $pilih  = $this->input->post('pilih');
+    $saring = is_array($pilih) ? array_flip(array_map('strval', $pilih)) : null;
+
+    $this->load->library('dok_luar');
+
+    $berhasil = 0;
+    $lewat    = 0;
+    $gagal    = array();
+    $dibuat   = array();   // baris yang baru dibuat, untuk dipajang layar Edit
+
+    foreach ($calon as $c) {
+        $kunci = $c['sumber'] . ':' . $c['id'];
+        if ($saring !== null && !isset($saring[$kunci])) {
+            continue;
+        }
+        if (isset($sudah[$kunci])) {
+            $lewat++;
+            continue;
+        }
+
+        $nama_asli = $c['nama'];
+        $ext       = strtolower(pathinfo($nama_asli, PATHINFO_EXTENSION));
+        if (!in_array($ext, self::DN_DOC_EXT, TRUE)) {
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => 'Only PDF and image files can be attached.');
+            continue;
+        }
+
+        // Nama fisiknya ditebak dari pola (req_dn_dok punya dua era kolom yang
+        // terbalik) - kalau tebakannya meleset, kolom satunya dicoba.
+        $ambil = $this->dok_luar->ambil($c['jenis'], $c['fisik']);
+        if (!$ambil['ok'] && $c['cadangan'] !== '') {
+            $ambil = $this->dok_luar->ambil($c['jenis'], $c['cadangan']);
+        }
+        if (!$ambil['ok']) {
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => $ambil['pesan']);
+            continue;
+        }
+
+        // Isi berkasnya dicek lagi di sini, bukan cuma ekstensinya: kalau
+        // alamat sumbernya salah arah, yang terambil bisa halaman HTML yang
+        // tetap berbalas HTTP 200.
+        if (!$this->_dn_doc_isi_cocok($ambil['path'], $ext)) {
+            @unlink($ambil['path']);
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => 'The file from the source is not a valid ' . strtoupper($ext) . '.');
+            continue;
+        }
+
+        $folder = 'uploads/debitnote/' . date('Y') . '/' . date('m');
+        if (!is_dir(FCPATH . $folder) && !@mkdir(FCPATH . $folder, 0755, TRUE)) {
+            @unlink($ambil['path']);
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => 'Upload folder is not writable.');
+            continue;
+        }
+        $nama   = (function_exists('random_bytes') ? bin2hex(random_bytes(16)) : md5(uniqid(mt_rand(), TRUE))) . '.' . $ext;
+        $tujuan = FCPATH . $folder . '/' . $nama;
+        if (!@rename($ambil['path'], $tujuan)) {
+            @unlink($ambil['path']);
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => 'Failed to store the file.');
+            continue;
+        }
+
+        $ok = $this->Model_nag->simpan_dn_doc(array(
+            'id_dn'         => $id_dn,
+            'no_dn'         => $no_dn,
+            'original_name' => function_exists('mb_substr') ? mb_substr($nama_asli, 0, 255) : substr($nama_asli, 0, 255),
+            'file_name'     => $nama,
+            'file_path'     => $folder . '/' . $nama,
+            'file_ext'      => $ext,
+            'file_size'     => $ambil['ukuran'],
+            'mime_type'     => function_exists('mime_content_type') ? (@mime_content_type($tujuan) ?: null) : null,
+            'uploaded_by'   => $this->session->userdata('username'),
+            'uploaded_at'   => date('Y-m-d H:i:s'),
+            'sumber'        => $c['sumber'],
+            'sumber_ref'    => substr((string) $c['ref'], 0, 120),
+            'sumber_id'     => (string) $c['id'],
+        ));
+        if (!$ok) {
+            @unlink($tujuan);
+            $gagal[] = array('nama' => $nama_asli, 'pesan' => 'Failed to record the file.');
+            continue;
+        }
+
+        // Ditandai di sini juga: satu berkas bisa muncul dua kali dalam satu
+        // daftar kalau memo yang sama dipakai dua baris DN.
+        $sudah[$kunci] = TRUE;
+        $berhasil++;
+
+        $id_doc   = $this->Model_nag->dn_doc_id_terakhir();
+        $dibuat[] = array(
+            'id'     => $id_doc,
+            'nama'   => $nama_asli,
+            'ukuran' => $ambil['ukuran'],
+            'url'    => base_url('arnag/lihat_dn_doc/' . $id_doc),
+        );
+    }
+
+    return $this->_dn_doc_json(TRUE, '', array(
+        'ditarik' => $berhasil,
+        'lewat'   => $lewat,
+        'gagal'   => $gagal,
+        'baru'    => $dibuat,
+    ));
+}
+
+/**
+ * Alirkan satu lampiran Request DN / Memo apa adanya, untuk pratinjau di layar
+ * Create DN SEBELUM Debit Note-nya disimpan.
+ *
+ * Yang mengambil berkasnya server AR, jadi pemakai yang tidak bisa membuka
+ * alamat AP / SIGNAL BIT tetap bisa melihat isinya. Tidak menyimpan apa pun -
+ * penyalinan sungguhan baru terjadi di tarik_dn_doc.
+ */
+public function lihat_dok_sumber($jenis = null, $id = null)
+{
+    if (!$this->session->userdata('username')) {
+        redirect('auth');
+    }
+
+    $c = $this->Model_nag->dn_lampiran_satu((string) $jenis, (int) $id);
+    if (!$c) {
+        show_404();
+    }
+    $ext = strtolower(pathinfo($c['nama'], PATHINFO_EXTENSION));
+    if (!isset(self::DN_DOC_MIME[$ext])) {
+        show_404();
+    }
+
+    $this->load->library('dok_luar');
+    $ambil = $this->dok_luar->ambil($c['jenis'], $c['fisik']);
+    if (!$ambil['ok'] && $c['cadangan'] !== '') {
+        $ambil = $this->dok_luar->ambil($c['jenis'], $c['cadangan']);
+    }
+    if (!$ambil['ok'] || !$this->_dn_doc_isi_cocok($ambil['path'], $ext)) {
+        if ($ambil['ok']) {
+            @unlink($ambil['path']);
+        }
+        show_404();
+    }
+
+    $nama = str_replace(array('"', "\r", "\n", '\\'), '', $c['nama']);
+    while (ob_get_level()) {
+        ob_end_clean();
+    }
+    header('Content-Type: ' . self::DN_DOC_MIME[$ext]);
+    header('Content-Length: ' . $ambil['ukuran']);
+    header('Content-Disposition: inline; filename="' . $nama . '"; filename*=UTF-8\'\'' . rawurlencode($c['nama']));
+    header('X-Content-Type-Options: nosniff');
+    readfile($ambil['path']);
+    @unlink($ambil['path']);
+    exit;
 }
 
 public function cari_alokasi($dt_dari_kwt, $dt_sampai_kwt, $customer)
@@ -7559,9 +7840,8 @@ public function lihat_dn_doc($id = null)
         show_404();
     }
 
-    $tipe = array('pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp');
-    $ext  = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-    if (!isset($tipe[$ext])) {
+    $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+    if (!isset(self::DN_DOC_MIME[$ext])) {
         show_404();
     }
 
@@ -7569,7 +7849,7 @@ public function lihat_dn_doc($id = null)
     while (ob_get_level()) {
         ob_end_clean();
     }
-    header('Content-Type: ' . $tipe[$ext]);
+    header('Content-Type: ' . self::DN_DOC_MIME[$ext]);
     header('Content-Length: ' . filesize($path));
     header('Content-Disposition: inline; filename="' . $nama . '"; filename*=UTF-8\'\'' . rawurlencode($doc['original_name']));
     header('X-Content-Type-Options: nosniff');

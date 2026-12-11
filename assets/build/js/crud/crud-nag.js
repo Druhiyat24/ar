@@ -13887,9 +13887,14 @@ function simpandn_h() {
 									window.location.href = window.location.href;
 								});
 							};
-							// create_debitnote: supporting document di-upload dulu (butuh
-							// nomor DN final) - lihat dn_upload_dokumen() di view-nya.
-							if (typeof dn_upload_dokumen === 'function') {
+							// create_debitnote: lampirannya diurus dulu, butuh nomor DN final.
+							// dn_simpan_lampiran() (hanya ada di layar create) menyalin dulu
+							// lampiran bawaan Request DN / Memo, baru menjalankan
+							// dn_upload_dokumen untuk berkas yang dipilih tangan. Layar lain
+							// langsung ke dn_upload_dokumen seperti sebelumnya.
+							if (typeof dn_simpan_lampiran === 'function') {
+								dn_simpan_lampiran(no_dn_final, tampilkan);
+							} else if (typeof dn_upload_dokumen === 'function') {
 								dn_upload_dokumen(no_dn_final, tampilkan);
 							} else {
 								tampilkan();

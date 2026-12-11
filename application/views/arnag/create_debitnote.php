@@ -791,6 +791,30 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
   list-style: none;
 }
 .nag-skin .dn-doc-list:empty { display: none; }
+
+/* Chip lampiran yang ditarik dari Request DN / Memo. Bentuknya sama persis
+   dengan chip berkas pilihan sendiri - bedanya cuma penanda asal, dan X-nya
+   cuma membatalkan penarikan (tidak menghapus apa pun di aplikasi asalnya). */
+.nag-skin .dn-doc-item.is-sumber { background: #f8fbff; border-color: #cfe3f7; }
+.nag-skin .dn-doc-asal {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  white-space: nowrap;
+}
+.nag-skin .dn-doc-asal.is-req { background: #e0f2fe; color: #075985; }
+.nag-skin .dn-doc-asal.is-memo { background: #fef3c7; color: #92400e; }
+.nag-skin .dn-doc-ambil.is-ingat {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.nag-skin .dn-doc-nota { flex: 1 0 100%; font-size: 11.5px; color: #b45309; }
+.nag-skin .dn-doc-nota:empty { display: none; }
 .nag-skin .dn-doc-item {
   display: inline-flex;
   align-items: center;
@@ -1095,10 +1119,18 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
                 <div class="dn-doc-drop" id="dn-doc-drop">
                   <input type="file" id="dn_doc_input" class="d-none" multiple accept=".pdf,.jpg,.jpeg,.png,.gif,.webp" onchange="dn_doc_tambah(this.files); this.value = '';">
                   <button type="button" class="btn btn-light" onclick="document.getElementById('dn_doc_input').click()"><i class="fas fa-paperclip"></i> Choose Files</button>
+                  <!-- Tarik lampiran Request DN / Memo. Di layar Create gunanya
+                       membalikin chip yang terlanjur di-X; di layar Edit untuk
+                       menarik lagi lampiran yang sudah terlanjur dihapus. -->
+                  <button type="button" class="btn btn-light dn-doc-ambil" id="dn-doc-ambil" hidden onclick="dn_sumber_ambil_lagi()"><i class="fas fa-redo"></i> Get Files</button>
                   <span class="dn-doc-hint">or drop files here &middot; PDF or image</span>
                   <ul class="dn-doc-list" id="dn-doc-list"></ul>
+                  <!-- Pesan singkat kalau lampiran bawaan Request / Memo tidak bisa
+                       disiapkan (mis. migrasinya belum dijalankan di database). -->
+                  <span class="dn-doc-nota" id="dn-doc-nota"></span>
                 </div>
               </div>
+
             </div>
             <!-- /.card-body -->
           </div>
@@ -2276,13 +2308,25 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
            // berupa peringatan tapi save tetap bisa lanjut.
            function dn_konfirmasi_simpan(lanjut) {
              var n = DN_DOKUMEN.length, lama = DN_DOKUMEN_LAMA.length;
-             var tanpaDokumen = !n && !lama;
+             // Lampiran bawaan Request / Memo ikut dihitung - tanpa ini layarnya
+             // memperingatkan "no supporting document" padahal ada berkas yang
+             // akan disalin sendiri sesudah simpan.
+             var sumber = (typeof dn_sumber_jumlah_terpilih === 'function') ? dn_sumber_jumlah_terpilih() : 0;
+             var tanpaDokumen = !n && !lama && !sumber;
              var catatan = !DN_EDIT
                ? '<div class="dn-swal-catatan">The debit note number will be generated when it is saved.</div>'
                : (dn_edit_ganti_nomor() ? '<div class="dn-swal-catatan">Profit center changed - a new debit note number will be generated.</div>' : '');
-             var infoDokumen = n
-               ? '<i class="fas fa-paperclip"></i> ' + n + (DN_EDIT ? ' new' : '') + ' supporting document' + (n > 1 ? 's' : '') + ' will be uploaded.'
-               : lama + ' supporting document' + (lama > 1 ? 's are' : ' is') + ' already attached.';
+             var bagian = [];
+             if (n) {
+               bagian.push('<i class="fas fa-paperclip"></i> ' + n + (DN_EDIT ? ' new' : '') + ' supporting document' + (n > 1 ? 's' : '') + ' will be uploaded.');
+             }
+             if (sumber) {
+               bagian.push('<i class="fas fa-link"></i> ' + sumber + ' attachment' + (sumber > 1 ? 's' : '') + ' from Request / Memo will be copied.');
+             }
+             if (!bagian.length) {
+               bagian.push(lama + ' supporting document' + (lama > 1 ? 's are' : ' is') + ' already attached.');
+             }
+             var infoDokumen = bagian.join('<br>');
              Swal.fire({
                icon: tanpaDokumen ? 'warning' : 'question',
                title: tanpaDokumen ? 'No Supporting Document' : (DN_EDIT ? 'Save Changes?' : 'Save Debit Note?'),
@@ -2451,6 +2495,30 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
              return array('id' => (int) $d['id'], 'nama' => $d['original_name'], 'ukuran' => (int) $d['file_size'], 'url' => base_url('arnag/lihat_dn_doc/' . (int) $d['id']));
            }, $dn_docs), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 
+           // Lampiran bawaan Request DN / Memo. Bentuknya sengaja disamakan dengan
+           // dokumen lain supaya masuk ke kotak & penampil yang sama - bedanya
+           // berkasnya masih ada di aplikasi asalnya dan baru disalin ke AR
+           // sesudah Debit Note tersimpan. Diisi dn_sumber_muat() (layar create).
+           var DN_SUMBER = [];        // { kunci, sumber, ref, nama, ukuran, url }
+           var DN_SUMBER_BUANG = {};  // yang di-X pemakai - tidak balik lagi walau daftarnya disegarkan
+
+           // Di layar Create lampiran bawaan DISIAPKAN dulu jadi chip, baru
+           // disalin waktu Save (nomor DN-nya memang belum ada). Di layar Edit
+           // DN-nya sudah bernomor, jadi tidak ada yang perlu disiapkan - sekali
+           // tekan Get Files langsung tersalin dan tampil sebagai dokumen
+           // tersimpan. Makanya di edit daftar ini selalu kosong.
+           function dn_sumber_hidup() {
+             if (DN_EDIT) { return []; }
+             return DN_SUMBER.filter(function (d) { return !DN_SUMBER_BUANG[d.kunci]; });
+           }
+
+           // X pada chip lampiran bawaan cuma membatalkan penarikannya. Tidak ada
+           // yang dihapus di Request DN / Memo-nya, jadi tidak perlu konfirmasi.
+           function dn_sumber_buang(kunci) {
+             DN_SUMBER_BUANG[kunci] = true;
+             dn_doc_render();
+           }
+
            function dn_esc(teks) {
              var el = document.createElement('div');
              el.textContent = teks;
@@ -2554,6 +2622,9 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
                  DN_DOKUMEN_LAMA = DN_DOKUMEN_LAMA.filter(function (d) { return d.id !== id; });
                  if ($('#modal-dn-doc').hasClass('show')) { $('#modal-dn-doc').modal('hide'); }
                  dn_doc_render();
+                 // Kalau yang barusan dihapus berasal dari Request / Memo, dia
+                 // jadi bisa ditarik lagi - tombol Get Files harus muncul.
+                 if (typeof dn_sumber_jadwal === 'function') { dn_sumber_jadwal(); }
                  Swal.close();
                }).fail(function () {
                  Swal.fire({ icon: 'error', title: 'Failed to Remove', text: 'Connection error, please try again.' });
@@ -2566,7 +2637,10 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
            function dn_doc_semua() {
              return DN_DOKUMEN_LAMA.map(function (d) {
                return { id: d.id, nama: d.nama, ukuran: d.ukuran, url: d.url, lama: true };
-             }).concat(DN_DOKUMEN.map(function (d, i) {
+             }).concat(dn_sumber_hidup().map(function (d) {
+               return { nama: d.nama, ukuran: d.ukuran, url: d.url, lama: false,
+                        sumber: d.sumber, ref: d.ref, kunci: d.kunci };
+             })).concat(DN_DOKUMEN.map(function (d, i) {
                return { nama: d.file.name, ukuran: d.file.size, url: d.url, lama: false, baru: i };
              }));
            }
@@ -2577,11 +2651,13 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
              dn_doc_semua().forEach(function (d, i) {
                var jenis = dn_doc_jenis(d.nama);
                var li = document.createElement('li');
-               li.className = 'dn-doc-item' + (d.lama ? ' is-lama' : '');
+               li.className = 'dn-doc-item' + (d.lama ? ' is-lama' : '') + (d.sumber ? ' is-sumber' : '');
                li.innerHTML =
                  '<i class="fas ' + DN_DOC_IKON[jenis] + ' dn-doc-ikon is-' + jenis + '"></i>' +
                  '<span class="dn-doc-nama"></span><span class="dn-doc-ukuran"></span>' +
                  (d.lama ? '<span class="dn-doc-tersimpan"><i class="fas fa-check"></i> Saved</span>' : '') +
+                 (d.sumber ? '<span class="dn-doc-asal ' + (d.sumber === 'MEMO' ? 'is-memo' : 'is-req') + '">' +
+                               (d.sumber === 'MEMO' ? 'MEMO' : 'REQUEST') + '</span>' : '') +
                  '<span class="dn-doc-aksi">' +
                    '<button type="button" class="btn dn-doc-lihat" title="View"><i class="fas fa-eye"></i></button>' +
                    '<button type="button" class="btn dn-doc-hapus" title="Remove"><i class="fas fa-times"></i></button>' +
@@ -2589,19 +2665,25 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
                // Nama file dari user - lewat textContent, bukan innerHTML.
                var nama = li.querySelector('.dn-doc-nama');
                nama.textContent = d.nama;
-               nama.title = d.nama + ' - click to view';
+               nama.title = d.nama + (d.ref ? ' (' + d.ref + ')' : '') + ' - click to view';
                nama.addEventListener('click', function () { dn_doc_lihat(i); });
-               li.querySelector('.dn-doc-ukuran').textContent = dn_doc_ukuran(d.ukuran);
+               li.querySelector('.dn-doc-ukuran').textContent = d.ukuran ? dn_doc_ukuran(d.ukuran) : (d.ref || '');
                li.querySelector('.dn-doc-lihat').addEventListener('click', function () { dn_doc_lihat(i); });
                li.querySelector('.dn-doc-hapus').addEventListener('click', function () {
-                 if (d.lama) { dn_doc_hapus_tersimpan(d.id, d.nama); } else { dn_doc_hapus(d.baru); }
+                 if (d.lama) { dn_doc_hapus_tersimpan(d.id, d.nama); }
+                 else if (d.sumber) { dn_sumber_buang(d.kunci); }
+                 else { dn_doc_hapus(d.baru); }
                });
                list.appendChild(li);
              });
-             var n = DN_DOKUMEN.length, lama = DN_DOKUMEN_LAMA.length;
-             document.getElementById('dn-doc-jumlah').textContent = lama
-               ? lama + ' saved' + (n ? ' · ' + n + ' new' : '')
-               : (n ? n + ' file' + (n > 1 ? 's' : '') : '');
+             var n = DN_DOKUMEN.length, lama = DN_DOKUMEN_LAMA.length, asal = dn_sumber_hidup().length;
+             var hitung = [];
+             if (lama) { hitung.push(lama + ' saved'); }
+             if (asal) { hitung.push(asal + ' from request/memo'); }
+             if (n) { hitung.push(n + ' file' + (n > 1 ? 's' : '') + (lama ? ' new' : '')); }
+             document.getElementById('dn-doc-jumlah').textContent = hitung.join(' · ');
+             // Tombol Get Files cuma ada di layar create.
+             if (typeof dn_sumber_tombol === 'function') { dn_sumber_tombol(); }
            }
 
            // ===== Penampil dokumen =====
@@ -2623,7 +2705,10 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
 
              document.getElementById('dn-doc-judul').textContent = d.nama;
              document.getElementById('dn-doc-judul-ikon').className = 'fas ' + DN_DOC_IKON[jenis];
-             document.getElementById('dn-doc-meta').textContent = (jenis === 'pdf' ? 'PDF document' : 'Image') + ' · ' + dn_doc_ukuran(d.ukuran) + (d.lama ? ' · Saved' : '');
+             document.getElementById('dn-doc-meta').textContent = (jenis === 'pdf' ? 'PDF document' : 'Image')
+               + (d.ukuran ? ' · ' + dn_doc_ukuran(d.ukuran) : '')
+               + (d.lama ? ' · Saved' : '')
+               + (d.sumber ? ' · from ' + d.ref : '');
              document.getElementById('dn-doc-posisi').textContent = (i + 1) + ' / ' + n;
              document.getElementById('dn-doc-buka').href = d.url;
              document.getElementById('dn-doc-prev').disabled = (i === 0);
@@ -2660,7 +2745,8 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
                }
                li.querySelector('.dn-doc-side-nama').textContent = x.nama;
                li.querySelector('.dn-doc-side-nama').title = x.nama;
-               li.querySelector('.dn-doc-side-ukuran').textContent = dn_doc_ukuran(x.ukuran) + (x.lama ? ' · Saved' : '');
+               li.querySelector('.dn-doc-side-ukuran').textContent =
+                 (x.ukuran ? dn_doc_ukuran(x.ukuran) : (x.ref || '')) + (x.lama ? ' · Saved' : '');
                li.addEventListener('click', function () { dn_doc_lihat(j); });
                side.appendChild(li);
              });
@@ -2680,7 +2766,7 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
              if (!d) { return; }
              // Yang sudah tersimpan: hapus di server (modalnya ditutup disana).
              if (d.lama) { dn_doc_hapus_tersimpan(d.id, d.nama); return; }
-             dn_doc_hapus(d.baru);
+             if (d.sumber) { dn_sumber_buang(d.kunci); } else { dn_doc_hapus(d.baru); }
              var n = dn_doc_semua().length;
              if (!n) {
                $('#modal-dn-doc').modal('hide');
@@ -2825,6 +2911,286 @@ $kolom_supp_inv = function ($no) use ($nama_header) {
 
            // Mode edit: tampilkan dokumen yang sudah tersimpan.
            dn_doc_render();
+         </script>
+
+         <script>
+           // ===== Lampiran bawaan Request DN & Memo =====
+           // Request DN dan Memo yang dipakai jadi baris Debit Note ini sudah punya
+           // lampiran sendiri di aplikasi asalnya (AP & SIGNAL BIT). Begitu No
+           // Request dipilih atau baris memo masuk, lampirannya langsung muncul
+           // sebagai chip di kotak Supporting Documents - sama bentuknya dengan
+           // berkas yang dipilih sendiri, bisa dilihat di penampil yang sama, dan
+           // bisa dibuang lewat tombol X kalau tidak mau ikut.
+           //
+           // Berkasnya baru BENAR-BENAR disalin ke AR sesudah Debit Note tersimpan
+           // (butuh nomor DN final, sama seperti upload manual). Pratinjau sebelum
+           // itu dialirkan server AR lewat arnag/lihat_dok_sumber - jadi pemakai
+           // tidak perlu bisa membuka alamat aplikasi asalnya sama sekali.
+           var DN_SUMBER_SIAP  = true;   // false kalau migrasi kolom sumber belum dijalankan
+           var dn_sumber_timer = null;
+           var dn_sumber_minta = 0;      // nomor permintaan - balasan yang kedaluwarsa dibuang
+
+           function dn_sumber_id_req() {
+             return $('#no_req').val() || [];
+           }
+
+           // id_memo_det dibaca dari baris tabelnya sendiri, bukan dari keranjang
+           // tbl_memo_temp: baris yang sudah dihapus pemakai dari tabel memang
+           // tidak boleh ikut membawa lampirannya.
+           function dn_sumber_id_memo() {
+             var hasil = [];
+             $('#tbody2 input[name="id_memo_det"]').each(function () {
+               var v = $.trim(this.value || '');
+               if (v !== '' && hasil.indexOf(v) === -1) { hasil.push(v); }
+             });
+             return hasil;
+           }
+
+           // Baris bisa masuk beruntun (satu request = banyak baris), jadi
+           // permintaannya ditunda sebentar supaya tidak menembak berkali-kali.
+           function dn_sumber_jadwal() {
+             clearTimeout(dn_sumber_timer);
+             dn_sumber_timer = setTimeout(dn_sumber_muat, 250);
+           }
+
+           function dn_sumber_nota(teks) {
+             var el = document.getElementById('dn-doc-nota');
+             if (el) { el.textContent = teks || ''; }
+           }
+
+           // Tombol "Get Files": menarik ulang lampiran Request DN / Memo.
+           // Gunanya terutama kalau chip-nya terlanjur di-X - tanpa ini pemakai
+           // harus memilih ulang No Request / memonya supaya lampirannya balik.
+           // Tampil selama ada request/memo yang dipakai, dan ditonjolkan kalau
+           // memang ada yang bisa dibalikin.
+           function dn_sumber_tombol() {
+             var b = document.getElementById('dn-doc-ambil');
+             if (!b) { return; }
+
+             // Di edit tombolnya BARU muncul kalau memang ada lampiran Request /
+             // Memo yang belum menempel di DN ini - biasanya karena terlanjur
+             // dihapus. Kalau semuanya sudah ada, tidak ada yang perlu ditarik.
+             if (DN_EDIT) {
+               var sisa = DN_SUMBER.length;
+               b.hidden = !sisa;
+               b.classList.toggle('is-ingat', sisa > 0);
+               b.title = sisa
+                 ? 'Copy ' + sisa + ' attachment' + (sisa > 1 ? 's' : '') + ' from the request / memo into this debit note'
+                 : '';
+               return;
+             }
+
+             var dipakai = dn_sumber_id_req().length > 0 || dn_sumber_id_memo().length > 0;
+             var dibuang = 0;
+             for (var k in DN_SUMBER_BUANG) { if (DN_SUMBER_BUANG[k]) { dibuang++; } }
+
+             b.hidden = !dipakai;
+             b.classList.toggle('is-ingat', dibuang > 0);
+             b.title = dibuang
+               ? 'Bring back ' + dibuang + ' removed attachment' + (dibuang > 1 ? 's' : '') + ' from the request / memo'
+               : 'Fetch the attachments of the selected request / memo again';
+           }
+
+           function dn_sumber_sibuk(ya) {
+             var b = document.getElementById('dn-doc-ambil');
+             if (b) { b.disabled = !!ya; }
+             if (ya) { dn_sumber_nota('Fetching attachments from Request / Memo...'); }
+           }
+
+           function dn_sumber_ambil_lagi() {
+             // Yang pernah dibuang dilupakan dulu, baru daftarnya diminta lagi -
+             // kalau tidak, yang di-X tetap tersaring dan tombolnya seolah mati.
+             DN_SUMBER_BUANG = {};
+
+             if (!DN_EDIT) { dn_sumber_muat(); return; }
+
+             // Edit: DN-nya sudah bernomor, jadi langsung disalin saat itu juga
+             // (tidak menunggu Save) - sama seperti menghapus lampiran tersimpan
+             // yang juga langsung jalan.
+             var pilih = DN_SUMBER.map(function (d) { return d.kunci; });
+             if (!pilih.length) { dn_sumber_muat(); return; }
+             dn_sumber_tarik(DN_NOMOR, pilih, function (info) {
+               info = info || {};
+               Swal.fire({
+                 icon: info.icon || 'success',
+                 title: 'Attachments Updated',
+                 html: info.html || 'Attachments copied from Request / Memo.'
+               });
+               dn_sumber_muat();
+             });
+           }
+
+           function dn_sumber_muat() {
+             var req = dn_sumber_id_req(), memo = dn_sumber_id_memo();
+             // Di edit layarnya tidak punya dropdown No Request dan baris
+             // memonya tidak membawa id - server yang menelusuri sendiri dari
+             // nomor DN-nya (req_dn_h.no_dn & tbl_debitnote_det.id_memo_det).
+             var noDn = DN_EDIT ? (DN_NOMOR || '') : '';
+             if (!req.length && !memo.length && noDn === '') {
+               DN_SUMBER = [];
+               dn_sumber_sibuk(false);
+               dn_sumber_nota('');
+               dn_doc_render();
+               return;
+             }
+             var nomor = ++dn_sumber_minta;
+             dn_sumber_sibuk(true);
+             $.ajax({
+               url: '<?= base_url('arnag/dn_lampiran_sumber'); ?>',
+               type: 'POST',
+               dataType: 'JSON',
+               data: { id_req: req, id_memo_det: memo, no_dn: noDn }
+             }).done(function (res) {
+               if (nomor !== dn_sumber_minta) { return; }
+               dn_sumber_sibuk(false);
+               var data = (res && res.status && res.data) ? res.data : [];
+               DN_SUMBER_SIAP = !(res && res.siap === false);
+
+               // Yang tidak bisa jadi lampiran DN (mis. .xlsx lama di memo) dan
+               // yang sudah terpasang tidak dijadikan chip - tapi tetap diberitahu,
+               // supaya pemakai tidak mengira lampirannya terlewat.
+               var tolak = data.filter(function (d) { return !d.bisa; });
+               DN_SUMBER = DN_SUMBER_SIAP
+                 ? data.filter(function (d) { return d.bisa && !d.ada; })
+                 : [];
+
+               if (!DN_SUMBER_SIAP) {
+                 dn_sumber_nota('Attachments from Request / Memo cannot be pulled yet - the database has not been updated (contact IT).');
+               } else if (tolak.length) {
+                 dn_sumber_nota(tolak.length + ' attachment' + (tolak.length > 1 ? 's' : '') +
+                   ' on the request / memo cannot be attached here (' +
+                   tolak.map(function (d) { return d.nama; }).join(', ') + ').');
+               } else {
+                 dn_sumber_nota('');
+               }
+               dn_doc_render();
+             }).fail(function () {
+               if (nomor !== dn_sumber_minta) { return; }
+               dn_sumber_sibuk(false);
+               DN_SUMBER = [];
+               dn_sumber_nota('Attachments from Request / Memo could not be checked - press Get Files to try again.');
+               dn_doc_render();
+             });
+           }
+
+           function dn_sumber_jumlah_terpilih() {
+             return dn_sumber_hidup().length;
+           }
+
+           // ===== Penyalinan sesudah DN tersimpan =====
+           // Dipanggil crud-nag.js (simpandn_h) menggantikan dn_upload_dokumen:
+           // lampiran bawaan disalin dulu, baru berkas yang dipilih tangan
+           // di-upload, lalu hasil keduanya digabung jadi satu pesan.
+           function dn_simpan_lampiran(no_dn, selesai) {
+             var lanjut = function (info) {
+               if (typeof dn_upload_dokumen === 'function') {
+                 dn_upload_dokumen(no_dn, function (info2) { selesai(dn_sumber_gabung(info, info2)); });
+               } else {
+                 selesai(info);
+               }
+             };
+             var pilih = dn_sumber_hidup().map(function (d) { return d.kunci; });
+             if (!pilih.length) { lanjut(null); return; }
+             dn_sumber_tarik(no_dn, pilih, lanjut);
+           }
+
+           function dn_sumber_gabung(a, b) {
+             var baris = [], ikon = 'success';
+             [a, b].forEach(function (x) {
+               if (!x) { return; }
+               if (x.html) { baris.push(x.html); }
+               if (x.icon && x.icon !== 'success') { ikon = x.icon; }
+             });
+             return baris.length ? { icon: ikon, html: baris.join('<br>') } : null;
+           }
+
+           function dn_sumber_tarik(no_dn, pilih, selesai) {
+             Swal.fire({
+               title: 'Copying Attachments',
+               html: 'Copying ' + pilih.length + ' attachment' + (pilih.length > 1 ? 's' : '') + ' from Request / Memo...',
+               allowOutsideClick: false,
+               allowEscapeKey: false,
+               showConfirmButton: false,
+               didOpen: function () { Swal.showLoading(); }
+             });
+
+             $.ajax({
+               url: '<?= base_url('arnag/tarik_dn_doc'); ?>',
+               type: 'POST',
+               dataType: 'JSON',
+               data: {
+                 no_dn: no_dn,
+                 pilih: pilih,
+                 id_req: dn_sumber_id_req(),
+                 id_memo_det: dn_sumber_id_memo()
+               }
+             }).done(function (res) {
+               if (!res || !res.status) {
+                 // Debit Note-nya sendiri sudah tersimpan, jadi ini peringatan
+                 // saja - bukan kegagalan simpan.
+                 selesai({ icon: 'warning', html: 'Attachments were <b>not copied</b> - ' + dn_esc((res && res.message) || 'please try again.') });
+                 return;
+               }
+               var ditarik = res.ditarik || 0, gagal = res.gagal || [];
+
+               // Edit: baris yang baru dibuat langsung masuk daftar dokumen
+               // tersimpan, supaya isian yang belum di-Save tidak hilang gara-gara
+               // halamannya dimuat ulang.
+               if (DN_EDIT && res.baru && res.baru.length) {
+                 res.baru.forEach(function (d) { DN_DOKUMEN_LAMA.push(d); });
+                 dn_doc_render();
+               }
+               if (!gagal.length) {
+                 selesai(ditarik
+                   ? { html: ditarik + ' attachment' + (ditarik > 1 ? 's' : '') + ' copied from Request / Memo.' }
+                   : null);
+                 return;
+               }
+               Swal.fire({
+                 icon: 'warning',
+                 title: 'Some Attachments Failed',
+                 html: 'The debit note is saved, but ' + gagal.length + ' attachment' + (gagal.length > 1 ? 's' : '') + ' could not be copied:' +
+                       '<ul class="dn-swal-list">' + gagal.map(function (g) {
+                         return '<li>' + dn_esc(g.nama) + ' - ' + dn_esc(g.pesan) + '</li>';
+                       }).join('') + '</ul>',
+                 showCancelButton: true,
+                 confirmButtonText: 'Retry',
+                 cancelButtonText: 'Skip',
+                 allowOutsideClick: false
+               }).then(function (r) {
+                 if (r.isConfirmed) {
+                   // Yang sudah berhasil tidak ikut dicoba lagi - server juga
+                   // menolaknya sendiri lewat penanda sumber_id.
+                   dn_sumber_tarik(no_dn, dn_sumber_hidup().map(function (d) { return d.kunci; }), function (info) {
+                     selesai(dn_sumber_gabung({ html: ditarik ? ditarik + ' attachment' + (ditarik > 1 ? 's' : '') + ' copied earlier.' : '' }, info));
+                   });
+                 } else {
+                   selesai({
+                     icon: 'warning',
+                     html: ditarik + ' attachment' + (ditarik === 1 ? '' : 's') + ' copied, ' + gagal.length + ' skipped.'
+                   });
+                 }
+               });
+             }).fail(function () {
+               selesai({ icon: 'warning', html: 'Attachments were <b>not copied</b> - connection error.' });
+             });
+           }
+
+           document.addEventListener('DOMContentLoaded', function () {
+             if (DN_EDIT) {
+               // Sumbernya terkunci di DN-nya sendiri dan tidak berubah karena
+               // baris ditambah/dihapus, jadi cukup diperiksa sekali waktu
+               // halamannya dibuka (dan lagi tiap kali ada lampiran dihapus).
+               dn_sumber_jadwal();
+               return;
+             }
+             // No Request: onchange bawaannya (getdata_reqdn) tetap jalan, ini
+             // handler tambahan.
+             $('#no_req').on('change', dn_sumber_jadwal);
+             // Baris memo masuk/keluar dari tabel - termasuk lewat Delete Row.
+             new MutationObserver(dn_sumber_jadwal)
+               .observe(document.getElementById('tbody2'), { childList: true });
+           });
          </script>
 
        <script>

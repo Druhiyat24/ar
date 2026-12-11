@@ -7683,6 +7683,14 @@ function simpan_dn_doc($data)
     return $this->db->insert('tbl_debitnote_doc', $data);
 }
 
+// Id baris yang BARU saja di-insert simpan_dn_doc(). Dipakai layar Edit:
+// lampiran yang baru ditarik langsung dipajang tanpa memuat ulang halaman
+// (kalau dimuat ulang, isian yang belum disimpan ikut hilang).
+function dn_doc_id_terakhir()
+{
+    return (int) $this->db->insert_id();
+}
+
 // Dokumen yang sudah tersimpan untuk 1 Debit Note (kosong kalau tabelnya belum dibuat).
 function get_dn_docs($id_dn)
 {
@@ -7759,6 +7767,333 @@ function hapus_dn_doc($id)
     $this->db->delete('tbl_debitnote_doc', array('id' => $doc['id']));
     return $doc;
 }
+
+// ── Lampiran bawaan dari Request DN & Memo ────────────────────────────────────
+// Dua sumber baris Debit Note ini sudah punya lampiran sendiri di aplikasi lain:
+//
+//   Request DN  req_dn_dok  (aplikasi AP)         berkas di module/AP/file_pdf/
+//   Memo        memo_file   (SIGNAL BIT / erp)    berkas di pages/shp/upload/
+//
+// Dua-duanya satu database dengan AR, jadi DAFTARNYA bisa dibaca langsung dari
+// sini; yang di luar jangkauan cuma berkas fisiknya - itu urusan
+// Arnag::tarik_dn_doc lewat library Dok_luar.
+//
+// Kolom sumber/sumber_ref/sumber_id di tbl_debitnote_doc baru ada setelah
+// migrations/20261210c_debitnote_doc_sumber.sql dijalankan. Selama belum,
+// penarikan dimatikan - bukan disimpan tanpa penanda, karena tanpa penanda itu
+// berkas yang sama akan tersalin lagi tiap kali penarikannya diulang.
+function dn_doc_kolom_sumber_siap()
+{
+    if (!$this->dn_doc_tabel_siap()) {
+        return false;
+    }
+    return in_array('sumber', $this->db->list_fields('tbl_debitnote_doc'), true);
+}
+
+// Lampiran yang SUDAH pernah ditarik untuk 1 DN, bentuknya 'REQDN:12' => true.
+// Dipakai supaya berkas yang sama tidak tersalin dua kali.
+function dn_doc_sumber_terpakai($id_dn)
+{
+    if (!$this->dn_doc_kolom_sumber_siap()) {
+        return array();
+    }
+    $hasil = array();
+    $baris = $this->db->query(
+        "SELECT sumber, sumber_id FROM tbl_debitnote_doc
+          WHERE id_dn = ? AND sumber IS NOT NULL AND sumber <> ''",
+        array((int) $id_dn)
+    )->result_array();
+    foreach ($baris as $r) {
+        $hasil[$r['sumber'] . ':' . $r['sumber_id']] = true;
+    }
+    return $hasil;
+}
+
+/**
+ * Daftar lampiran yang bisa ditarik untuk sebuah Debit Note.
+ *
+ * Dipakai dua kali dengan masukan yang beda:
+ *   - SEBELUM simpan (pratinjau di layar): $id_req & $id_memo_det dari layar,
+ *     $no_dn masih kosong.
+ *   - SESUDAH simpan (penarikan sungguhan): $no_dn terisi, jadi asalnya
+ *     ditelusuri ulang dari database dan tidak bergantung kiriman layar.
+ * Dua-duanya digabung: yang satu menambal kalau yang lain tidak lengkap.
+ */
+function dn_lampiran_sumber($no_dn = '', $id_req = array(), $id_memo_det = array())
+{
+    $hasil = array_merge(
+        $this->_dn_sumber_reqdn($no_dn, $id_req),
+        $this->_dn_sumber_memo($no_dn, $id_memo_det)
+    );
+
+    // Satu berkas cukup sekali walau sumbernya ketemu dari dua jalan.
+    $unik = array();
+    foreach ($hasil as $r) {
+        $unik[$r['sumber'] . ':' . $r['id']] = $r;
+    }
+    return array_values($unik);
+}
+
+/** Buang yang bukan angka, sisanya unik - aman dipakai di klausa IN. */
+private function _angka_unik($nilai)
+{
+    $hasil = array();
+    foreach ((array) $nilai as $v) {
+        $v = (int) $v;
+        if ($v > 0) {
+            $hasil[$v] = $v;
+        }
+    }
+    return array_values($hasil);
+}
+
+/**
+ * Mana nama FISIK dan mana nama tampilan di satu baris req_dn_dok.
+ *
+ * Tabelnya punya DUA ERA pemakaian kolom yang terbalik (dicatat juga di
+ * ap/module/AP/menu-docs.php): era lama file_name = nama asli & file_name_as =
+ * nama bentukan, era baru sebaliknya. Yang tidak pernah berubah: nama fisiknya
+ * SELALU diawali kode no_req tanpa tanda baca (RQDN/NAG/0926/00967 ->
+ * RQDNNAG092600967), karena dua-duanya dibentuk dari situ. Jadi itu yang
+ * dipakai menentukan, bukan tanggalnya - batas eranya tidak pernah tercatat.
+ */
+private function _reqdn_pisah_nama($no_req, $file_name, $file_name_as)
+{
+    $kode = preg_replace('/[^A-Za-z0-9]/', '', (string) $no_req);
+    $fn   = trim((string) $file_name);
+    $fas  = trim((string) $file_name_as);
+
+    if ($kode !== '' && $fn !== '' && strpos($fn, $kode) === 0) {
+        return array($fn, $fas !== '' ? $fas : $fn);
+    }
+    if ($kode !== '' && $fas !== '' && strpos($fas, $kode) === 0) {
+        return array($fas, $fn !== '' ? $fn : $fas);
+    }
+    // Tidak ada yang diawali kodenya (mis. no_req-nya pernah diganti) - ambil
+    // yang terisi. Yang gagal nanti dicoba lagi memakai kolom satunya.
+    return array($fn !== '' ? $fn : $fas, $fas !== '' ? $fas : $fn);
+}
+
+/** Lampiran Request DN. Yang sudah di-CANCEL (status terisi) tidak ikut. */
+private function _dn_sumber_reqdn($no_dn, $id_req)
+{
+    if (!$this->db->table_exists('req_dn_dok')) {
+        return array();
+    }
+
+    $syarat = array();
+    $ikat   = array();
+    $ids    = $this->_angka_unik($id_req);
+    if ($ids) {
+        $syarat[] = 'h.id IN (' . implode(',', $ids) . ')';
+    }
+    if (trim((string) $no_dn) !== '') {
+        $syarat[] = 'h.no_dn = ?';
+        $ikat[]   = trim((string) $no_dn);
+    }
+    if (!$syarat) {
+        return array();
+    }
+
+    // status IS NULL = masih aktif; yang dibatalkan diisi 'CANCEL'.
+    $baris = $this->db->query(
+        "SELECT d.id, d.no_req, d.file_name, d.file_name_as, d.created_by, d.created_date
+           FROM req_dn_dok d
+           INNER JOIN req_dn_h h ON h.no_req = d.no_req
+          WHERE d.status IS NULL
+            AND (h.status IS NULL OR h.status <> 'Cancel')
+            AND (" . implode(' OR ', $syarat) . ")
+          GROUP BY d.id
+          ORDER BY d.no_req, d.id",
+        $ikat
+    )->result_array();
+
+    $hasil = array();
+    foreach ($baris as $r) {
+        $hasil[] = $this->_baris_reqdn($r);
+    }
+    return $hasil;
+}
+
+/** Satu baris req_dn_dok -> bentuk seragam yang dipakai pemanggilnya. */
+private function _baris_reqdn($r)
+{
+    list($fisik, $tampil) = $this->_reqdn_pisah_nama($r['no_req'], $r['file_name'], $r['file_name_as']);
+    $lain = ($fisik === $r['file_name']) ? trim((string) $r['file_name_as']) : trim((string) $r['file_name']);
+    return array(
+        'jenis'    => 'reqdn',
+        'sumber'   => 'REQDN',
+        'id'       => (int) $r['id'],
+        'ref'      => $r['no_req'],
+        'fisik'    => $fisik,
+        // Kalau tebakan nama fisiknya meleset, kolom satunya yang dicoba.
+        'cadangan' => ($lain !== '' && $lain !== $fisik) ? $lain : '',
+        'nama'     => $tampil,
+        'oleh'     => isset($r['created_by']) ? (string) $r['created_by'] : '',
+        'tanggal'  => isset($r['created_date']) ? (string) $r['created_date'] : '',
+    );
+}
+
+/** Satu baris memo_file -> bentuk seragam. $ref = nomor memonya. */
+private function _baris_memo($r, $ref)
+{
+    $fisik = trim((string) $r['file_name']);
+    return array(
+        'jenis'    => 'memo',
+        'sumber'   => 'MEMO',
+        'id'       => (int) $r['id'],
+        'ref'      => $ref,
+        'fisik'    => $fisik,
+        'cadangan' => '',
+        'nama'     => $this->_memo_nama_tampil($fisik),
+        'oleh'     => isset($r['created_by']) ? (string) $r['created_by'] : '',
+        'tanggal'  => isset($r['created_date']) ? (string) $r['created_date'] : '',
+    );
+}
+
+/**
+ * Satu lampiran sumber menurut jenis & id-nya - dipakai pratinjau
+ * (Arnag::lihat_dok_sumber), yang cuma tahu apa yang ada di alamatnya.
+ * Yang sudah dibatalkan di aplikasi asalnya tidak dilayani.
+ */
+function dn_lampiran_satu($jenis, $id)
+{
+    $id = (int) $id;
+    if ($id <= 0) {
+        return null;
+    }
+
+    if ($jenis === 'reqdn') {
+        if (!$this->db->table_exists('req_dn_dok')) {
+            return null;
+        }
+        $r = $this->db->query(
+            "SELECT id, no_req, file_name, file_name_as, created_by, created_date
+               FROM req_dn_dok WHERE id = ? AND status IS NULL LIMIT 1",
+            array($id)
+        )->row_array();
+        return $r ? $this->_baris_reqdn($r) : null;
+    }
+
+    if ($jenis === 'memo') {
+        if (!$this->db->table_exists('memo_file')) {
+            return null;
+        }
+        $r = $this->db->query(
+            "SELECT id, id_h, file_name, created_by, created_date
+               FROM memo_file WHERE id = ? AND (status IS NULL OR status <> 'CANCEL') LIMIT 1",
+            array($id)
+        )->row_array();
+        if (!$r) {
+            return null;
+        }
+        $m = $this->db->query(
+            "SELECT nm_memo FROM memo_h WHERE id_h = ? LIMIT 1",
+            array((string) $r['id_h'])
+        )->row_array();
+        return $this->_baris_memo($r, $m ? (string) $m['nm_memo'] : ('id_h ' . $r['id_h']));
+    }
+
+    return null;
+}
+
+/**
+ * Lampiran Memo.
+ *
+ * Sengaja dipecah jadi beberapa query kecil, bukan satu query bersambung:
+ * memo_file.id_h bertipe VARCHAR sedangkan memo_det.id_h dan memo_h.id_h
+ * BIGINT, jadi kalau dijoin langsung MariaDB mengubah tipe kolomnya dan
+ * indeksnya tidak terpakai. Jumlah barisnya kecil, jadi dikumpulkan di PHP
+ * saja lalu dicari dengan nilai yang sudah pasti.
+ */
+private function _dn_sumber_memo($no_dn, $id_memo_det)
+{
+    if (!$this->db->table_exists('memo_file')) {
+        return array();
+    }
+
+    $id_det = $this->_angka_unik($id_memo_det);
+
+    // Sesudah tersimpan: baris detail DN-nya yang menunjukkan memo mana saja.
+    // Ditelusuri dari sini, bukan dari memo_det.no_dn, karena baris detail
+    // sudah pasti ada (satu transaksi dengan header) sedangkan memo_det.no_dn
+    // baru diisi permintaan terpisah sesudahnya.
+    if (trim((string) $no_dn) !== '') {
+        $det = $this->db->query(
+            "SELECT DISTINCT id_memo_det FROM tbl_debitnote_det
+              WHERE no_dn = ? AND id_memo_det IS NOT NULL AND id_memo_det <> ''",
+            array(trim((string) $no_dn))
+        )->result_array();
+        foreach ($det as $r) {
+            $v = (int) $r['id_memo_det'];
+            if ($v > 0 && !in_array($v, $id_det, true)) {
+                $id_det[] = $v;
+            }
+        }
+    }
+    if (!$id_det) {
+        return array();
+    }
+
+    $id_h = array();
+    $baris = $this->db->query(
+        "SELECT DISTINCT id_h FROM memo_det WHERE id IN (" . implode(',', $id_det) . ")"
+    )->result_array();
+    foreach ($baris as $r) {
+        $v = trim((string) $r['id_h']);
+        if ($v !== '' && !in_array($v, $id_h, true)) {
+            $id_h[] = $v;
+        }
+    }
+    if (!$id_h) {
+        return array();
+    }
+
+    $tanda = implode(',', array_fill(0, count($id_h), '?'));
+
+    $nama_memo = array();
+    $m = $this->db->query(
+        "SELECT id_h, nm_memo FROM memo_h WHERE id_h IN ($tanda)",
+        $id_h
+    )->result_array();
+    foreach ($m as $r) {
+        $nama_memo[(string) $r['id_h']] = (string) $r['nm_memo'];
+    }
+
+    $file = $this->db->query(
+        "SELECT id, id_h, file_name, created_by, created_date
+           FROM memo_file
+          WHERE id_h IN ($tanda)
+            AND (status IS NULL OR status <> 'CANCEL')
+          ORDER BY id_h, id",
+        $id_h
+    )->result_array();
+
+    $hasil = array();
+    foreach ($file as $r) {
+        if (trim((string) $r['file_name']) === '') {
+            continue;
+        }
+        $kunci = (string) $r['id_h'];
+        $hasil[] = $this->_baris_memo($r, isset($nama_memo[$kunci]) ? $nama_memo[$kunci] : ('id_h ' . $kunci));
+    }
+    return $hasil;
+}
+
+/**
+ * Nama berkas memo seperti yang dilihat orang.
+ *
+ * Nama fisiknya berbentuk "<detik>_<nama asli ter-rawurlencode>", jadi awalan
+ * angkanya dibuang lalu sisanya di-decode. Lampiran lama tersimpan sebagai
+ * teks biasa tanpa '%'; rawurldecode pada teks begitu tidak mengubah apa pun,
+ * jadi satu aturan ini cukup untuk keduanya. Sama persis dengan
+ * memo_file_nama_tampil() di aplikasi asalnya.
+ */
+private function _memo_nama_tampil($file_name)
+{
+    return rawurldecode(preg_replace('/^[0-9]+_/', '', (string) $file_name));
+}
+
 function simpan_alokasi_detail($data)
 {
     $this->db->insert_batch('tbl_alokasi_detail', $data);
