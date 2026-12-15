@@ -6076,13 +6076,18 @@ public function lihat_dok_sumber($jenis = null, $id = null)
         redirect('auth');
     }
 
+    // Semua kegagalan di bawah dijawab halaman keterangan, BUKAN show_404().
+    // Dulu 404 - dan itu menipu: yang dibaca pemakai "Page Not Found",
+    // seolah berkasnya tidak ada, padahal yang terjadi server sumbernya tidak
+    // terjangkau. Pesan yang benar membuat bedanya kelihatan tanpa membuka log.
     $c = $this->Model_nag->dn_lampiran_satu((string) $jenis, (int) $id);
     if (!$c) {
-        show_404();
+        $this->_dok_gagal('This attachment is no longer listed in the source document.');
     }
     $ext = strtolower(pathinfo($c['nama'], PATHINFO_EXTENSION));
     if (!isset(self::DN_DOC_MIME[$ext])) {
-        show_404();
+        $this->_dok_gagal('This file type cannot be previewed here'
+            . ($ext !== '' ? ' (.' . $ext . ')' : '') . '.');
     }
 
     $this->load->library('dok_luar');
@@ -6090,11 +6095,13 @@ public function lihat_dok_sumber($jenis = null, $id = null)
     if (!$ambil['ok'] && $c['cadangan'] !== '') {
         $ambil = $this->dok_luar->ambil($c['jenis'], $c['cadangan']);
     }
-    if (!$ambil['ok'] || !$this->_dn_doc_isi_cocok($ambil['path'], $ext)) {
-        if ($ambil['ok']) {
-            @unlink($ambil['path']);
-        }
-        show_404();
+    if (!$ambil['ok']) {
+        $this->_dok_gagal($ambil['pesan']);
+    }
+    if (!$this->_dn_doc_isi_cocok($ambil['path'], $ext)) {
+        @unlink($ambil['path']);
+        $this->_dok_gagal('The file at the source is not a readable '
+            . strtoupper($ext) . ' file.');
     }
 
     $nama = str_replace(array('"', "\r", "\n", '\\'), '', $c['nama']);
@@ -6107,6 +6114,32 @@ public function lihat_dok_sumber($jenis = null, $id = null)
     header('X-Content-Type-Options: nosniff');
     readfile($ambil['path']);
     @unlink($ambil['path']);
+    exit;
+}
+
+/**
+ * Keterangan kenapa satu lampiran sumber tidak bisa ditampilkan.
+ *
+ * Ditampilkan di dalam penampil lampiran (iframe), jadi dibuat ringkas dan
+ * seukuran kotaknya. Bentuknya mengikuti _sj_gagal() supaya layarnya satu
+ * gaya, cuma tanpa tautan ke aplikasi asal - justru pemakai yang tidak bisa
+ * membuka aplikasi itu yang paling sering melihat halaman ini.
+ */
+private function _dok_gagal($pesan)
+{
+    while (ob_get_level()) {
+        ob_end_clean();
+    }
+    header('Content-Type: text/html; charset=UTF-8');
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<title>Attachment</title><style>'
+        . 'body{margin:0;padding:28px;font-family:"Segoe UI",Arial,sans-serif;background:#f8fafc;color:#334155}'
+        . '.kotak{max-width:520px;margin:0 auto;padding:22px 24px;background:#fff;border:1px solid #e2e8f0;'
+        . 'border-radius:12px}h1{margin:0 0 8px;font-size:15px;color:#0f172a}'
+        . 'p{margin:0;font-size:13px;line-height:1.6}</style></head><body><div class="kotak">'
+        . '<h1>The attachment could not be loaded</h1>'
+        . '<p>' . html_escape($pesan) . '</p></div></body></html>';
     exit;
 }
 
@@ -7903,6 +7936,16 @@ public function lihat_dn_doc($id = null)
     $doc   = $id ? $this->Model_nag->get_dn_doc((int) $id) : null;
     $dasar = realpath(FCPATH . 'uploads/debitnote');
     $path  = $doc ? realpath(FCPATH . $doc['file_path']) : false;
+
+    // Barisnya ada dan jalurnya memang menunjuk ke dalam folder lampiran,
+    // cuma berkasnya tidak ada lagi di disk - itu bukan "halaman tidak ada",
+    // jadi dijelaskan. realpath() memulangkan FALSE untuk berkas yang hilang,
+    // makanya yang diperiksa jalur tersimpannya. Sisanya (id asing, jalur di
+    // luar folder) tetap 404 dan sengaja tidak diterangkan.
+    if ($doc && $dasar && !$path
+        && strpos(str_replace('\\', '/', (string) $doc['file_path']), 'uploads/debitnote/') === 0) {
+        $this->_dok_gagal('The stored file is missing from this server.');
+    }
     if (!$doc || !$dasar || !$path || strpos($path, $dasar . DIRECTORY_SEPARATOR) !== 0 || !is_file($path)) {
         show_404();
     }
