@@ -21,15 +21,27 @@ defined('BASEPATH') or exit('No direct script access allowed');
 | tidak bisa membuka alamat aplikasi asalnya tetap bisa melihat dan memakai
 | lampirannya - sesudah tersalin, dibuka dari AR sendiri.
 |
-| KENAPA ALAMATNYA LEBIH DARI SATU (15 Des 2026).
+| KENAPA ALAMATNYA LEBIH DARI SATU, DAN KENAPA LAN DULUAN (15 Des 2026).
 |
 | Satu jenis sumber boleh punya BEBERAPA alamat; dicoba berurutan sampai ada
-| yang menjawab. Alasannya nyata: port 80 dan 8080 di nag.ddns.net TIDAK
-| tembus dari luar jaringan kantor - server AR kena "Connection timed out"
-| 8 detik per berkas, sementara dari komputer di kantor alamat yang sama
-| jalan lancar. Alamat https (8243 / 8343) tembus dari dua-duanya, jadi itu
-| yang ditaruh paling atas; alamat http lama ditinggal sebagai cadangan
-| supaya di dalam kantor tetap jalan walau sertifikatnya nanti bermasalah.
+| yang menjawab.
+|
+| Yang sebenarnya terjadi: SERVER AR TIDAK BISA MEMAKAI NAMA ddns-NYA SENDIRI.
+| nag.ddns.net menunjuk ke IP publik kantor, dan server AR ada di dalam
+| jaringan itu juga (10.10.5.60) - jadi waktu AR menembak nama itu, paketnya
+| keluar lalu harus dipantulkan balik oleh router (hairpin NAT), dan router
+| di sini tidak melakukannya. Hasilnya "Connection timed out" 8 detik, sama
+| saja lewat port 80, 8080, maupun https 8243/8343. Dari komputer pemakai
+| alamat yang sama justru jalan lancar, makanya sempat terlihat seperti soal
+| port yang diblokir - bukan.
+|
+| Karena itu alamat LAN ditaruh PALING ATAS: tidak lewat NAT sama sekali,
+| dan terbukti 0,04 detik (AP) dan 0,23 detik (ERP). Alamat ddns https
+| ditinggal di bawahnya supaya AR tetap bisa menarik berkas kalau suatu saat
+| dipindah ke luar jaringan kantor.
+|
+| Isi berkasnya sudah dibandingkan md5-nya lewat dua jalur itu - sama persis,
+| jadi keduanya memang menunjuk deployment yang sama, bukan salinan lain.
 |
 | Alamat yang terbukti hidup DIINGAT selama satu permintaan, jadi DN dengan
 | 5 lampiran tidak menunggu timeout alamat mati 5 kali - cuma sekali.
@@ -42,9 +54,12 @@ defined('BASEPATH') or exit('No direct script access allowed');
 | sumbernya - sengaja, supaya daftar lampiran tidak perlu menembak jaringan
 | sekali per berkas hanya untuk mencari tahu ukurannya.
 |
-| Pakai NAMA DOMAIN (ddns), jangan alamat IP 10.10.5.x - yang menarik berkas
-| memang server AR, bukan browser pemakai, tapi alamat domain tetap dipilih
-| supaya satu nilai ini berlaku dari mana saja.
+| Alamat IP 10.10.5.x DI SINI TIDAK APA-APA, dan memang disengaja. Larangan
+| memakai IP internal berlaku untuk tautan yang diklik pemakai di browser -
+| ada pemakai yang tidak bisa membukanya. Yang di berkas ini bukan tautan:
+| yang menembaknya server AR sendiri, dan hasilnya disalin ke uploads/
+| debitnote/ milik AR, lalu pemakai membukanya dari AR. Browser pemakai tidak
+| pernah menyentuh alamat ini.
 |
 | Semuanya bisa ditimpa lewat environment kalau di server tidak mau ditulis di
 | berkas ini: DOK_REQDN_URL / DOK_REQDN_DIR / DOK_MEMO_URL / DOK_MEMO_DIR /
@@ -66,24 +81,22 @@ defined('BASEPATH') or exit('No direct script access allowed');
 
 /* ---- Request Debit Note (aplikasi AP) ---- */
 $config['dok_reqdn_url'] = array(
-    'https://nag.ddns.net:8243/ap/module/AP/file_pdf/', // tembus dari luar
-    'http://nag.ddns.net/ap/module/AP/file_pdf/',       // cadangan, dalam kantor
+    'http://10.10.5.60/ap/module/AP/file_pdf/',         // LAN - tanpa NAT
+    'https://nag.ddns.net:8243/ap/module/AP/file_pdf/', // kalau AR di luar kantor
 );
-/* BELUM DIPASTIKAN - jangan diisi sebelum dicek di servernya.
-   /ar dan /ap sama-sama dijawab Apache 2.4.51 / PHP 7.4.24 di port 8243,
-   jadi MUNGKIN keduanya satu disk. Kalau benar, mengisi baris ini membuat
-   lampiran disalin langsung dari folder - tanpa jaringan sama sekali, dan
-   soal hairpin NAT di atas hilang sendiri. Misalnya:
-       FCPATH . '../ap/module/AP/file_pdf/'
-   Tapi 8243 bisa juga cuma reverse proxy ke dua mesin berbeda: AP live
-   masih jalan di PHP 5.x (mysql_query), tidak cocok dengan PHP 7.4.24 yang
-   dilaporkan port itu. Jadi dibiarkan kosong dulu - lewat https saja. */
+/* Sudah pasti AR dan AP satu mesin: http://10.10.5.60/ar/ dan /ap/ dijawab
+   Apache yang sama (2.4.51 / PHP 7.4.24), dan itu mesin yang sama dengan
+   nag.ddns.net:8243. Jadi jalur folder sebenarnya bisa dipakai - tinggal
+   diisi path folder AP di disk, mis. FCPATH . '../ap/module/AP/file_pdf/'.
+   Belum diisi karena path persisnya belum dicek langsung di servernya, dan
+   lewat LAN sudah 0,04 detik - tidak ada yang mendesak. Folder yang tidak
+   ada dilewati diam-diam, jadi salah isi pun tidak merusak apa-apa. */
 $config['dok_reqdn_dir'] = array();
 
 /* ---- Memo (aplikasi SIGNAL BIT / erp) ---- */
 $config['dok_memo_url'] = array(
-    'https://nag.ddns.net:8343/erp/pages/shp/upload/',  // tembus dari luar
-    'http://nag.ddns.net:8080/erp/pages/shp/upload/',   // cadangan, dalam kantor
+    'http://10.10.5.62:8080/erp/pages/shp/upload/',     // LAN - tanpa NAT
+    'https://nag.ddns.net:8343/erp/pages/shp/upload/',  // kalau AR di luar kantor
 );
 $config['dok_memo_dir'] = array();
 

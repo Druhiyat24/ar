@@ -34,10 +34,25 @@ $config['sj_erp_url'] = array(
     'http://nag.ddns.net:8080/erp/pages/forms/',  // dipakai saat AR dibuka http
 );
 
-$config['sj_knitting_url']  = 'http://nag.ddns.net:8888/knitting/public/index.php/';
+/* ---- cetakan SJ yang dijaga login, ditarik SERVER AR (bukan browser) ----
+   Alamatnya ALAMAT LAN, dan itu disengaja. Yang menembak server AR sendiri,
+   lalu PDF-nya dialirkan ke layar lewat AR - browser pemakai tidak pernah
+   menyentuh alamat ini, jadi pemakai yang tidak bisa membuka 10.10.5.x tetap
+   bisa melihat cetakannya.
+
+   Dulu di sini nama ddns (nag.ddns.net:8888 / :8003) dan itu TIDAK bisa
+   dipakai server AR: nama itu menunjuk IP publik kantor, sedangkan server
+   AR ada di dalam jaringan yang sama, jadi paketnya harus dipantulkan balik
+   router (hairpin NAT) - dan router di sini tidak melakukannya. Yang keluar
+   "Connection timed out" 8 detik. Lihat dok_sumber.php, soalnya sama persis.
+
+   KALAU SUATU SAAT AR DIPINDAH KE LUAR JARINGAN KANTOR, kembalikan ke
+   nag.ddns.net:8888 dan nag.ddns.net:8003 - dua-duanya tembus dari luar. */
+
+$config['sj_knitting_url']  = 'http://10.10.5.60:8888/knitting/public/index.php/';
 $config['sj_knitting_user'] = 'guest';
 $config['sj_knitting_pass'] = 'guest';
 
-$config['sj_wip_url']  = 'http://nag.ddns.net:8003/nds_wip/public/index.php/';
+$config['sj_wip_url']  = 'http://10.10.5.62:8000/nds_wip/public/index.php/';
 $config['sj_wip_user'] = 'guest';
 $config['sj_wip_pass'] = 'guest';

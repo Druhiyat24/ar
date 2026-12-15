@@ -8,16 +8,20 @@ class Arnag extends CI_Controller
      * PDF Surat Jalan (lihat _sj_dokumen()). Cadangan kalau sj_luar.php belum
      * ada; yang dibaca lebih dulu berkas pengaturan itu.
      *
-     * ERP punya DUA alamat, dipilih menurut cara AR sendiri dibuka - lihat
-     * _sj_erp_alamat(). Knitting & WIP cukup satu: port 8888 dan 8003 tembus
-     * dari mana saja dan tidak punya https.
+     * ERP pakai alamat ddns karena itu TAUTAN YANG DIKLIK PEMAKAI di browser.
+     * Dua alamat, dipilih menurut cara AR sendiri dibuka - lihat
+     * _sj_erp_alamat().
+     *
+     * Knitting & WIP sebaliknya alamat LAN: yang menembaknya server AR, dan
+     * server AR tidak bisa memakai nama ddns-nya sendiri (hairpin NAT -
+     * lihat sj_luar.php).
      */
     const SJ_URL_ERP = array(
         'https://nag.ddns.net:8343/erp/pages/forms/',
         'http://nag.ddns.net:8080/erp/pages/forms/',
     );
-    const SJ_URL_KNITTING = 'http://nag.ddns.net:8888/knitting/public/index.php/';
-    const SJ_URL_WIP      = 'http://nag.ddns.net:8003/nds_wip/public/index.php/';
+    const SJ_URL_KNITTING = 'http://10.10.5.60:8888/knitting/public/index.php/';
+    const SJ_URL_WIP      = 'http://10.10.5.62:8000/nds_wip/public/index.php/';
 
     public function __construct()
     {
