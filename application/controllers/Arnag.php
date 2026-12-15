@@ -5,10 +5,17 @@ class Arnag extends CI_Controller
 {
     /**
      * Alamat program pengiriman - dipakai modal detail invoice untuk menautkan
-     * PDF Surat Jalan (lihat _sj_dokumen()). Kalau servernya pindah, cukup
-     * ubah dua baris ini.
+     * PDF Surat Jalan (lihat _sj_dokumen()). Cadangan kalau sj_luar.php belum
+     * ada; yang dibaca lebih dulu berkas pengaturan itu.
+     *
+     * ERP punya DUA alamat, dipilih menurut cara AR sendiri dibuka - lihat
+     * _sj_erp_alamat(). Knitting & WIP cukup satu: port 8888 dan 8003 tembus
+     * dari mana saja dan tidak punya https.
      */
-    const SJ_URL_ERP      = 'http://nag.ddns.net:8080/erp/pages/forms/';
+    const SJ_URL_ERP = array(
+        'https://nag.ddns.net:8343/erp/pages/forms/',
+        'http://nag.ddns.net:8080/erp/pages/forms/',
+    );
     const SJ_URL_KNITTING = 'http://nag.ddns.net:8888/knitting/public/index.php/';
     const SJ_URL_WIP      = 'http://nag.ddns.net:8003/nds_wip/public/index.php/';
 
@@ -1083,7 +1090,7 @@ private function _sj_dokumen($id)
                 'SPCK' => 'cetaksj.php',
             );
             if (isset($cetakan[$jenis])) {
-                $url = self::SJ_URL_ERP . $cetakan[$jenis] . '?mode=Out&noid=' . rawurlencode($sj);
+                $url = $this->_sj_erp_alamat() . $cetakan[$jenis] . '?mode=Out&noid=' . rawurlencode($sj);
             }
         }
 
@@ -1115,6 +1122,66 @@ private function _sj_dokumen($id)
  * SJ garment lain (FG/OUT, GACC/OUT, ...) tidak lewat sini: halaman cetaknya
  * memang terbuka dan sudah langsung mengembalikan PDF.
  * ====================================================================== */
+
+/**
+ * Alamat halaman cetak SJ di ERP, dipilih menurut cara AR sendiri dibuka.
+ *
+ * Cetakan ini TIDAK lewat AR - alamatnya langsung dipasang di <iframe> pada
+ * modal detail invoice (inv_detail_lihat_sj). Karena itu skemanya WAJIB ikut
+ * halaman AR: iframe http di dalam halaman https diblokir browser sebagai
+ * mixed content, tanpa pesan apa pun selain kotak kosong. Itu yang terjadi
+ * sejak AR pindah ke https://nag.ddns.net:8243/ar - jadi alamat https-nya
+ * bukan cuma supaya tembus dari luar, tapi supaya tautannya hidup lagi.
+ *
+ * Sebaliknya waktu AR dibuka http (lokal), yang dipakai alamat http - tidak
+ * ada gunanya memunculkan peringatan sertifikat di situ.
+ *
+ * Daftarnya boleh ditimpa lewat sj_luar.php atau environment SJ_ERP_URL
+ * (dipisah titik koma). Kalau tidak ada yang skemanya cocok, yang pertama
+ * yang dipakai - lebih baik satu peringatan sertifikat daripada tidak ada
+ * tautan sama sekali.
+ */
+private function _sj_erp_alamat()
+{
+    $env = getenv('SJ_ERP_URL');
+    if ($env !== FALSE && trim($env) !== '') {
+        $daftar = explode(';', trim($env));
+    } else {
+        // fail_gracefully: berkas pengaturannya belum ada = pakai bawaan.
+        $this->config->load('sj_luar', TRUE, TRUE);
+        $daftar = $this->config->item('sj_erp_url', 'sj_luar');
+        if ($daftar === NULL || $daftar === '') {
+            $daftar = self::SJ_URL_ERP;
+        }
+        if (!is_array($daftar)) {
+            $daftar = explode(';', (string) $daftar);
+        }
+    }
+
+    $rapi = array();
+    foreach ($daftar as $u) {
+        $u = trim((string) $u);
+        if ($u !== '') {
+            $rapi[] = rtrim($u, '/') . '/';
+        }
+    }
+    if (!$rapi) {
+        $rapi = array(rtrim(self::SJ_URL_ERP[0], '/') . '/');
+    }
+
+    // X-Forwarded-Proto ikut dilihat: kalau suatu saat 8243 jadi proxy, PHP
+    // di belakangnya melihat http padahal browsernya https.
+    $aman = (isset($_SERVER['HTTP_X_FORWARDED_PROTO'])
+            && strcasecmp(trim($_SERVER['HTTP_X_FORWARDED_PROTO']), 'https') === 0)
+        || stripos((string) base_url(), 'https://') === 0;
+
+    foreach ($rapi as $u) {
+        if ($aman === (stripos($u, 'https://') === 0)) {
+            return $u;
+        }
+    }
+    return $rapi[0];
+}
 
 /**
  * Keterangan satu program: nama pengaturannya, halaman login & nama kotak

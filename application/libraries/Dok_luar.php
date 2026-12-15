@@ -21,6 +21,16 @@ class Dok_luar
     /** Jenis sumber yang dikenal -> awalan nama pengaturannya. */
     const JENIS = array('reqdn' => 'dok_reqdn', 'memo' => 'dok_memo');
 
+    /**
+     * Alamat yang terbukti menjawab, per jenis sumber, selama permintaan ini.
+     *
+     * Satu DN bisa punya banyak lampiran. Tanpa ini, tiap lampiran mengulang
+     * urutan yang sama dari atas - termasuk menunggu timeout alamat yang
+     * memang tidak tembus. Dengan ini cuma berkas PERTAMA yang menunggu.
+     * Sengaja static: hidup sepanjang satu permintaan, tidak lebih.
+     */
+    private static $hidup = array();
+
     private $CI;
 
     public function __construct()
@@ -63,14 +73,47 @@ class Dok_luar
         return $hasil;
     }
 
-    /** Alamat HTTP dasar untuk satu jenis sumber (kosong = tidak lewat HTTP). */
+    /**
+     * Daftar alamat HTTP dasar untuk satu jenis sumber, menurut urutan coba.
+     * Kosong = tidak lewat HTTP.
+     *
+     * Boleh berupa array di berkas config, atau satu baris dipisah titik koma
+     * kalau lewat environment. Lihat dok_sumber.php soal kenapa lebih dari
+     * satu: port 80/8080 tidak tembus dari luar jaringan kantor.
+     */
     public function alamat($jenis)
     {
         if (!isset(self::JENIS[$jenis])) {
-            return '';
+            return array();
         }
-        $url = trim((string) $this->_cfg(self::JENIS[$jenis] . '_url', ''));
-        return $url === '' ? '' : rtrim($url, '/') . '/';
+        $isi = $this->_cfg(self::JENIS[$jenis] . '_url', array());
+        if (!is_array($isi)) {
+            $isi = explode(';', (string) $isi);
+        }
+        $hasil = array();
+        foreach ($isi as $u) {
+            $u = trim((string) $u);
+            if ($u === '') {
+                continue;
+            }
+            $u = rtrim($u, '/') . '/';
+            // Alamat kembar cuma menambah waktu tunggu kalau mati.
+            if (!in_array($u, $hasil, TRUE)) {
+                $hasil[] = $u;
+            }
+        }
+        return $hasil;
+    }
+
+    /** TRUE = jangan periksa sertifikat https (lihat dok_sumber.php). */
+    public function ssl_abaikan()
+    {
+        $isi = $this->_cfg('dok_ssl_abaikan', TRUE);
+        if (is_string($isi)) {
+            $isi = trim($isi);
+            return !($isi === '0' || strcasecmp($isi, 'false') === 0 || strcasecmp($isi, 'no') === 0);
+        }
+        return (bool) $isi;
     }
 
     /** Batas ukuran satu berkas (byte). */
@@ -164,31 +207,91 @@ class Dok_luar
         return $this->_ambil_http($jenis, $nama);
     }
 
-    /** Ambil lewat HTTP, langsung ditulis ke berkas sementara. */
+    /**
+     * Ambil lewat HTTP, langsung ditulis ke berkas sementara.
+     *
+     * Alamatnya boleh lebih dari satu; dicoba berurutan sampai ada yang
+     * menjawab. Berkas sementaranya SATU dan dipakai ulang tiap percobaan
+     * (fopen 'wb' mengosongkannya), jadi percobaan yang gagal tidak
+     * meninggalkan sampah .part di uploads/debitnote/tmp.
+     */
     private function _ambil_http($jenis, $nama)
     {
         $dasar = $this->alamat($jenis);
-        if ($dasar === '') {
+        if (!$dasar) {
             return $this->_gagal('The file was not found in the source folder, and no source URL is configured.', 'folder');
         }
         if (!function_exists('curl_init')) {
             return $this->_gagal('PHP cURL is not enabled on this server, so AR cannot fetch the file.', 'http');
         }
 
+        // Alamat yang tadi berhasil didahulukan - sisanya tetap jadi cadangan
+        // kalau alamat itu ternyata mati di tengah jalan.
+        if (isset(self::$hidup[$jenis]) && in_array(self::$hidup[$jenis], $dasar, TRUE)) {
+            $dasar = array_merge(
+                array(self::$hidup[$jenis]),
+                array_values(array_diff($dasar, array(self::$hidup[$jenis])))
+            );
+        }
+
         $tmp = $this->_berkas_sementara();
         if ($tmp === '') {
             return $this->_gagal('Temporary folder is not writable.', 'http');
         }
+
+        $pesan = '';
+        $sebab = '';
+        $pasti = FALSE; // jawaban yang tidak akan berbeda di alamat lain
+        foreach ($dasar as $base) {
+            $coba = $this->_tembak($base . rawurlencode($nama), $tmp);
+            if ($coba['ok']) {
+                self::$hidup[$jenis] = $base;
+                return array('ok' => TRUE, 'path' => $coba['path'],
+                    'ukuran' => $coba['ukuran'], 'lewat' => 'http', 'pesan' => '');
+            }
+            // Server menjawab, cuma isinya bukan berkas yang dicari: alamat
+            // lain menunjuk folder yang sama persis, jadi jawabannya pasti
+            // sama. Tidak usah diulang, dan pesannya yang dipakai.
+            if ($coba['dijawab']) {
+                $pesan = $coba['pesan'];
+                $pasti = TRUE;
+                break;
+            }
+            if ($pesan === '') {
+                $pesan = $coba['pesan'];
+                $sebab = $coba['sebab'];
+            }
+        }
+
+        @unlink($tmp);
+        // Dua alamat gagal dengan kalimat "The source system could not be
+        // reached" yang sama persis cuma membingungkan - ganti satu kalimat
+        // yang menyebut berapa alamat yang sudah dicoba.
+        if (!$pasti && count($dasar) > 1) {
+            $pesan = 'None of the ' . count($dasar) . ' source addresses could be reached'
+                . ($sebab !== '' ? ' (' . $sebab . ')' : '') . '.';
+        }
+        return $this->_gagal($pesan, 'http');
+    }
+
+    /**
+     * Satu percobaan ke satu alamat. $tmp ditulis ulang dari nol.
+     *
+     * 'dijawab' TRUE berarti servernya menyahut - entah berkasnya tidak ada,
+     * kosong, atau kebesaran. Yang menentukan: itu bukan masalah jaringan,
+     * jadi mencoba alamat berikutnya cuma membuang waktu.
+     */
+    private function _tembak($url, $tmp)
+    {
         $fh = @fopen($tmp, 'wb');
         if (!$fh) {
-            @unlink($tmp);
-            return $this->_gagal('Temporary folder is not writable.', 'http');
+            return $this->_coba_gagal('Temporary folder is not writable.', TRUE);
         }
 
         // rawurlencode SELURUH nama: '%' di nama berkas memo harus jadi '%25',
         // kalau tidak Apache men-decode '%20' jadi spasi lalu 404. Aturan yang
         // sama dipakai aplikasi asalnya (memo_file_url_name).
-        $ch = curl_init($dasar . rawurlencode($nama));
+        $ch = curl_init($url);
         curl_setopt_array($ch, array(
             CURLOPT_FILE           => $fh,
             CURLOPT_FOLLOWLOCATION => TRUE,
@@ -198,6 +301,10 @@ class Dok_luar
             CURLOPT_USERAGENT      => 'AR-NAG/1.0 (+debit note attachment)',
             CURLOPT_FAILONERROR    => FALSE,
         ));
+        if ($this->ssl_abaikan()) {
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, FALSE);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        }
         if (defined('CURLOPT_MAXFILESIZE')) {
             curl_setopt($ch, CURLOPT_MAXFILESIZE, $this->maks_byte());
         }
@@ -212,27 +319,31 @@ class Dok_luar
         $ukuran = is_file($tmp) ? (int) filesize($tmp) : 0;
 
         if ($salah !== '') {
-            @unlink($tmp);
-            return $this->_gagal('The source system could not be reached (' . $salah . ').', 'http');
+            return $this->_coba_gagal('The source system could not be reached (' . $salah . ').', FALSE, $salah);
         }
         if ($kode !== 200) {
-            @unlink($tmp);
             // 404 di sini hampir selalu berarti barisnya ada di database tapi
             // berkasnya memang tidak pernah tersimpan di aplikasi asalnya.
-            return $this->_gagal($kode === 404
+            return $this->_coba_gagal($kode === 404
                 ? 'The file no longer exists in the source system.'
-                : 'The source system returned HTTP ' . $kode . '.', 'http');
+                : 'The source system returned HTTP ' . $kode . '.', TRUE);
         }
         if ($ukuran <= 0) {
-            @unlink($tmp);
-            return $this->_gagal('The file is empty at the source.', 'http');
+            return $this->_coba_gagal('The file is empty at the source.', TRUE);
         }
         if ($ukuran > $this->maks_byte()) {
-            @unlink($tmp);
-            return $this->_gagal('The file is larger than ' . round($this->maks_byte() / 1048576) . ' MB.', 'http');
+            return $this->_coba_gagal('The file is larger than ' . round($this->maks_byte() / 1048576) . ' MB.', TRUE);
         }
 
-        return array('ok' => TRUE, 'path' => $tmp, 'ukuran' => $ukuran, 'lewat' => 'http', 'pesan' => '');
+        return array('ok' => TRUE, 'path' => $tmp, 'ukuran' => $ukuran,
+            'lewat' => 'http', 'pesan' => '', 'dijawab' => TRUE);
+    }
+
+    /** $sebab = pesan mentah dari cURL, dipakai kalau semua alamat mati. */
+    private function _coba_gagal($pesan, $dijawab, $sebab = '')
+    {
+        return array('ok' => FALSE, 'path' => '', 'ukuran' => 0, 'lewat' => 'http',
+            'pesan' => $pesan, 'dijawab' => (bool) $dijawab, 'sebab' => $sebab);
     }
 
     /** Berkas sementara di folder tmp milik AR sendiri (bukan tmp sistem). */
