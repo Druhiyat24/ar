@@ -12924,14 +12924,98 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
           ORDER BY a.tgl_book_inv DESC, a.id DESC
         ", array($dt_dari, $dt_sampai))->result_array();
 
+        // Yang dipajang nilai yang benar-benar akan ditagih, bukan
+        // tbl_book_invoice.value - lihat nilai_tagih_booking().
+        $id_booking = array();
+        foreach ($baris as $r) { $id_booking[] = $r['id']; }
+        $tagih = $this->nilai_tagih_booking($id_booking);
+
         foreach ($baris as &$r) {
             $r['jml_sj'] = (int) $r['jml_sj'];
             $r['jml_so'] = (int) $r['jml_so'];
             $r['dari_exim'] = ($r['jml_sj'] + $r['jml_so'] + (int) $r['jml_pot']) > 0;
             unset($r['jml_pot']);
+            if (isset($tagih[(int) $r['id']])) {
+                $r['amount'] = $tagih[(int) $r['id']];
+            }
         }
         unset($r);
         return $baris;
+    }
+
+    /**
+     * Nilai yang benar-benar akan ditagih sebuah booking dari Invoice EXIM.
+     *
+     * Knitting menyimpan DUA angka untuk SJ yang sama: KIRIM - satuan & qty
+     * yang dikirim, dipakai layar & cetakan Invoice EXIM - dan TAGIH, yang
+     * ditagihkan ke customer. Invoice AR menagih, jadi yang dipakainya angka
+     * tagih (lihat _pakai_billing_sj). tbl_book_invoice.value masih memuat
+     * angka kirim, jadi kalau dipajang apa adanya nilainya seolah berubah
+     * begitu booking-nya dipilih di layar Create Invoice.
+     *
+     * Rumusnya disamakan persis dengan hitungRingkasan() di layar:
+     *   total    = SUM(nilai baris)        <- tagih kalau ada, kirim kalau tidak
+     *   discount = SUM(nilai baris x disc%)
+     *   twot     = total - discount - dp - dp/cbd - retur
+     *   grand    = twot + (twot x vat%)
+     *
+     * @param  array $ids id booking
+     * @return array      id => nilai tagih. Booking yang tidak punya baris SJ
+     *                    - booking Book Invoice AR, dan booking EXIM yang
+     *                    SJ-nya belum terbit - tidak ikut: nilainya memang
+     *                    belum bisa dihitung, jadi yang dipakai tetap value.
+     */
+    private function nilai_tagih_booking($ids)
+    {
+        $ids = array_values(array_unique(array_map('intval', (array) $ids)));
+        if (!$ids || !$this->db->table_exists('tbl_book_invoice_exim_det')) {
+            return array();
+        }
+
+        // Kolom angka tagih baru ada sesudah migrasi 20261008; sebelum itu
+        // yang tersimpan hanya angka kirim.
+        $kolom = $this->db->list_fields('tbl_book_invoice_exim_det');
+        $nilai = in_array('qty_tagih', $kolom, TRUE)
+            ? 'CASE WHEN d.qty_tagih > 0 THEN d.total_price_tagih ELSE d.total_price END'
+            : 'd.total_price';
+
+        $tanda = implode(',', array_fill(0, count($ids), '?'));
+        $baris = $this->db->query(
+            "SELECT d.id_book_invoice AS id,
+                    SUM(($nilai) * (1 - COALESCE(d.disc, 0) / 100)) AS bersih
+               FROM tbl_book_invoice_exim_det d
+              WHERE d.id_book_invoice IN ($tanda)
+           GROUP BY d.id_book_invoice", $ids)->result_array();
+        if (!$baris) {
+            return array();
+        }
+
+        // DP, DP/CBD, Return & persen VAT-nya diisi di Invoice EXIM. Booking
+        // tanpa baris rekap dianggap nol semua - sama seperti di layar.
+        $pot = array();
+        if ($this->db->table_exists('tbl_book_invoice_exim_pot')) {
+            $p = $this->db->query(
+                "SELECT id_book_invoice AS id, dp, dp_cbd, retur, vat_persen
+                   FROM tbl_book_invoice_exim_pot
+                  WHERE id_book_invoice IN ($tanda)", $ids)->result_array();
+            foreach ($p as $x) {
+                $pot[(int) $x['id']] = $x;
+            }
+        }
+
+        $hasil = array();
+        foreach ($baris as $r) {
+            $id = (int) $r['id'];
+            $k  = isset($pot[$id]) ? $pot[$id] : array();
+            $dp    = isset($k['dp'])         ? (float) $k['dp']         : 0;
+            $dpcbd = isset($k['dp_cbd'])     ? (float) $k['dp_cbd']     : 0;
+            $retur = isset($k['retur'])      ? (float) $k['retur']      : 0;
+            $vat   = isset($k['vat_persen']) ? (float) $k['vat_persen'] : 0;
+
+            $twot = (float) $r['bersih'] - $dp - $dpcbd - $retur;
+            $hasil[$id] = round($twot + ($twot * $vat / 100), 2);
+        }
+        return $hasil;
     }
 
     // ======================================================================
