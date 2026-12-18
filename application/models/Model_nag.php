@@ -1167,20 +1167,29 @@ class Model_nag extends CI_Model
         $summary_ar = $this->kolom_ada('tbl_book_invoice_exim_export_h', 'summary_ar')
             && (int) (string) $header['summary_ar'] === 1;
 
+        // Knitting ditagih dengan angka tagih (kolom *_tagih), bukan angka kirim.
+        $ada_tagih_sj = $this->kolom_ada('tbl_book_invoice_exim_det', 'total_price_tagih');
         $kotor = array();
+        $kotor_tagih = array();
         if (!$summary_ar && $this->db->table_exists('tbl_book_invoice_exim_det')) {
             foreach ($this->db->query("
-                SELECT urutan_summary, SUM(total_price) AS kotor
+                SELECT urutan_summary, SUM(total_price) AS kotor"
+                . ($ada_tagih_sj ? ", SUM(total_price_tagih) AS kotor_tagih" : ", 0 AS kotor_tagih") . "
                   FROM tbl_book_invoice_exim_det
                  WHERE id_book_invoice = ? GROUP BY urutan_summary
             ", array($id_inv))->result_array() as $r) {
                 $kotor[(string) (int) $r['urutan_summary']] = (float) $r['kotor'];
+                $kotor_tagih[(string) (int) $r['urutan_summary']] = (float) $r['kotor_tagih'];
             }
         }
 
         // Kolom satuan Total Pieces baru ada setelah migrasi 20260921.
         $kolom = $this->db->list_fields('tbl_book_invoice_exim_export_det');
         $kol_satuan = in_array('total_pieces_unit', $kolom) ? 'total_pieces_unit' : "'' AS total_pieces_unit";
+        $kol_tagih = in_array('qty_invoiced_tagih', $kolom)
+            ? ', qty_invoiced_tagih, unit_tagih, total_cm_tagih'
+            : ', 0 AS qty_invoiced_tagih, NULL AS unit_tagih, 0 AS total_cm_tagih';
+        $pakai_tagih = FALSE;
 
         $summary = array();
         // Sub Total QTY diambil dari baris SJ-nya, BUKAN dari jumlah baris
@@ -1195,15 +1204,18 @@ class Model_nag extends CI_Model
         // NILAINYA tidak ikut: Extended Line Total & Sub Total uang tetap
         // dijumlah dari baris summary, karena baris EMB memang menambah nilai.
         $qty_sj = NULL;
+        $qty_sj_tagih = NULL;
         if ($this->db->table_exists('tbl_book_invoice_exim_det')) {
             $r = $this->db->query("
-                SELECT COUNT(*) AS jml, SUM(qty) AS qty
+                SELECT COUNT(*) AS jml, SUM(qty) AS qty"
+                . ($ada_tagih_sj ? ", SUM(qty_tagih) AS qty_tagih" : ", 0 AS qty_tagih") . "
                   FROM tbl_book_invoice_exim_det WHERE id_book_invoice = ?
             ", array($id_inv))->row_array();
             // Invoice yang dibuat dari WS saja belum punya baris SJ - untuk itu
             // jumlah baris summary-nya yang dipakai, seperti sebelumnya.
             if ($r && (int) $r['jml'] > 0) {
                 $qty_sj = (float) $r['qty'];
+                $qty_sj_tagih = (float) $r['qty_tagih'];
             }
         }
 
@@ -1212,11 +1224,22 @@ class Model_nag extends CI_Model
         $ada_set = FALSE;
         foreach ($this->db->query("
             SELECT urutan, color_code, color_name, total_pieces, $kol_satuan,
-                   qty_invoiced, unit_cost_cm, disc, total_cm
+                   qty_invoiced, unit_cost_cm, disc, total_cm $kol_tagih
               FROM tbl_book_invoice_exim_export_det
              WHERE id_book_invoice = ? ORDER BY urutan, id
         ", array($id_inv))->result_array() as $r) {
             $urutan = (string) (int) $r['urutan'];
+            if ((float) $r['qty_invoiced_tagih'] > 0) {
+                $pakai_tagih = TRUE;
+                $r['qty_invoiced'] = $r['qty_invoiced_tagih'];
+                $r['total_pieces'] = $r['qty_invoiced_tagih'];
+                $r['total_pieces_unit'] = (string) $r['unit_tagih'];
+                $r['total_cm'] = $r['total_cm_tagih'];
+                $r['unit_cost_cm'] = round((float) $r['total_cm_tagih'] / (float) $r['qty_invoiced_tagih'], 4);
+                if (isset($kotor_tagih[$urutan])) {
+                    $kotor[$urutan] = $kotor_tagih[$urutan];
+                }
+            }
             $qty = (float) $r['qty_invoiced'];
             // Nilai baris: jumlah baris SJ-nya kalau kaitannya ketemu.
             //
@@ -1275,6 +1298,15 @@ class Model_nag extends CI_Model
                                      FROM tbl_book_invoice_exim_pot
                                     WHERE id_book_invoice = ? LIMIT 1", array($id_inv))->row_array();
             $pot_booking = $p ? $p : array();
+        }
+        if ($pakai_tagih) {
+            $qty_sj = $qty_sj_tagih;
+            if ($this->db->table_exists('tbl_book_invoice_exim_pot_tagih')) {
+                $p = $this->db->query("SELECT total, discount, dp, dp_cbd, retur, twot, vat_persen, vat, grand_total
+                                         FROM tbl_book_invoice_exim_pot_tagih
+                                        WHERE id_book_invoice = ? LIMIT 1", array($id_inv))->row_array();
+                if ($p) { $pot_booking = $p; }
+            }
         }
 
         return array(
@@ -13324,6 +13356,17 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
 
         $kolom = $this->_kolom_summary_ada();
 
+        // Tidak diubah di layar: summary EXIM dibiarkan apa adanya.
+        if ($this->_summary_tidak_berubah($id, $baris, $kolom)) {
+            return array('baris' => count(array_filter((array) $baris, 'is_array')));
+        }
+
+        // Knitting: angka layar AR masuk ke kolom tagih, kolom kirim tetap milik EXIM.
+        $lama = $this->_summary_tagih_lama($id);
+        if ($lama !== null) {
+            return $this->_simpan_summary_tagih($id, $h, $baris, $kolom, $lama, $user, $now);
+        }
+
         $this->db->trans_start();
         $this->db->query(
             "DELETE FROM tbl_book_invoice_exim_export_det WHERE id_book_invoice = ?",
@@ -13365,6 +13408,167 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
             return array('gagal' => 'Invoice Summary could not be saved.');
         }
         return array('baris' => $urut);
+    }
+
+    private function _summary_tidak_berubah($id, $baris, $kolom)
+    {
+        $kini = $this->summary_export($id);
+        $kini = $kini ? array_values($kini['baris']) : array();
+        $baru = array_values(array_filter((array) $baris, 'is_array'));
+        if (count($kini) !== count($baru)) {
+            return FALSE;
+        }
+        foreach ($baru as $i => $r) {
+            $a = $this->_rapikan_summary($kini[$i], $kolom);
+            $b = $this->_rapikan_summary($r, $kolom);
+            foreach ($kolom as $k) {
+                if (in_array($k, $this->_angka_summary, TRUE)) {
+                    if (abs((float) $a[$k] - (float) $b[$k]) > 0.0001) { return FALSE; }
+                } elseif ((string) $a[$k] !== (string) $b[$k]) {
+                    return FALSE;
+                }
+            }
+        }
+        return TRUE;
+    }
+
+    /** Baris summary lama per id, hanya kalau invoicenya punya angka tagih (knitting). */
+    private function _summary_tagih_lama($id)
+    {
+        if (!$this->kolom_ada('tbl_book_invoice_exim_export_det', 'qty_invoiced_tagih')) {
+            return null;
+        }
+        $lama = array();
+        $ada = FALSE;
+        foreach ($this->db->query(
+            "SELECT * FROM tbl_book_invoice_exim_export_det WHERE id_book_invoice = ? ORDER BY urutan, id",
+            array($id)
+        )->result_array() as $r) {
+            $lama[(string) $r['id']] = $r;
+            if ((float) $r['qty_invoiced_tagih'] > 0) { $ada = TRUE; }
+        }
+        return $ada ? $lama : null;
+    }
+
+    private function _simpan_summary_tagih($id, $h, $baris, $kolom, $lama, $user, $now)
+    {
+        $tabel = 'tbl_book_invoice_exim_export_det';
+        $punya = $this->db->list_fields($tabel);
+        $kirim = array('total_pieces', 'total_pieces_unit', 'qty_invoiced', 'unit_cost_cm',
+            'unit_cost_fob', 'total_cm', 'total_fob');
+        $pertama = reset($lama);
+        $sisa_lama = $lama;
+
+        $tulis = array();
+        foreach ((array) $baris as $r) {
+            if (!is_array($r)) { continue; }
+            $isi = $this->_rapikan_summary($r, $kolom);
+
+            // Pasangan baris EXIM-nya: lewat id, kalau baris baru lewat nama warna.
+            $asal = null;
+            $kunci = isset($r['id']) ? (string) (int) $r['id'] : '';
+            if ($kunci !== '0' && $kunci !== '' && isset($sisa_lama[$kunci])) {
+                $asal = $sisa_lama[$kunci];
+                unset($sisa_lama[$kunci]);
+            } else {
+                foreach ($sisa_lama as $k => $l) {
+                    if (strcasecmp(trim((string) $l['color_name']), trim((string) $isi['color_name'])) === 0) {
+                        $asal = $l;
+                        unset($sisa_lama[$k]);
+                        break;
+                    }
+                }
+            }
+
+            $row = array(
+                'color_code'         => $isi['color_code'],
+                'color_name'         => $isi['color_name'],
+                'disc'               => $isi['disc'],
+                'qty_invoiced_tagih' => $isi['qty_invoiced'],
+                'unit_tagih'         => isset($isi['total_pieces_unit']) ? $isi['total_pieces_unit'] : null,
+                'total_cm_tagih'     => $isi['total_cm'],
+                'total_fob_tagih'    => $isi['total_fob'],
+            );
+            foreach ($kirim as $k) {
+                if ($asal) {
+                    $row[$k] = $asal[$k];
+                } else {
+                    $row[$k] = $k === 'total_pieces_unit' ? $pertama['total_pieces_unit'] : 0;
+                }
+            }
+            if ($asal && abs((float) $asal['disc'] - (float) $isi['disc']) > 0.00001) {
+                $s_lama = 1 - (float) $asal['disc'] / 100;
+                $s_baru = 1 - (float) $isi['disc'] / 100;
+                $row['total_cm'] = $s_lama > 0
+                    ? round((float) $asal['total_cm'] / $s_lama * $s_baru, 4)
+                    : round((float) $asal['qty_invoiced'] * (float) $asal['unit_cost_cm'] * $s_baru, 4);
+                $row['total_fob'] = $s_lama > 0
+                    ? round((float) $asal['total_fob'] / $s_lama * $s_baru, 4)
+                    : round((float) $asal['total_pieces'] * (float) $asal['unit_cost_fob'] * $s_baru, 4);
+            }
+            foreach (array_keys($row) as $k) {
+                if (!in_array($k, $punya, TRUE)) { unset($row[$k]); }
+            }
+            $tulis[] = $row;
+        }
+
+        $this->db->trans_start();
+        $this->db->query("DELETE FROM $tabel WHERE id_book_invoice = ?", array($id));
+        $urut = 0;
+        foreach ($tulis as $row) {
+            $urut++;
+            $this->db->insert($tabel, array(
+                'id_book_invoice' => $id,
+                'no_invoice'      => (string) $h['no_invoice'],
+                'urutan'          => $urut,
+                'created_by'      => $user,
+                'created_at'      => $now,
+            ) + $row);
+        }
+        if ($this->kolom_ada('tbl_book_invoice_exim_export_h', 'summary_ar')) {
+            $this->db->query(
+                "UPDATE tbl_book_invoice_exim_export_h SET summary_ar = 1 WHERE id_book_invoice = ?",
+                array($id)
+            );
+        }
+        $this->_rekap_ulang_export($id);
+        $this->_rekap_ulang_tagih_export($id);
+        $this->db->trans_complete();
+        if (!$this->db->trans_status()) {
+            return array('gagal' => 'Invoice Summary could not be saved.');
+        }
+        return array('baris' => $urut);
+    }
+
+    private function _rekap_ulang_tagih_export($id)
+    {
+        if (!$this->db->table_exists('tbl_book_invoice_exim_pot_tagih')) {
+            return;
+        }
+        $lama = $this->db->query(
+            "SELECT dp, dp_cbd, retur, vat_persen FROM tbl_book_invoice_exim_pot_tagih
+              WHERE id_book_invoice = ? LIMIT 1", array($id))->row_array();
+        if (!$lama) {
+            return;
+        }
+        $total = 0; $bersih = 0;
+        foreach ($this->db->query(
+            "SELECT disc, total_cm_tagih FROM tbl_book_invoice_exim_export_det
+              WHERE id_book_invoice = ? AND qty_invoiced_tagih > 0", array($id)
+        )->result_array() as $r) {
+            $sisa = 1 - ((float) $r['disc'] / 100);
+            $total  += $sisa > 0 ? (float) $r['total_cm_tagih'] / $sisa : 0;
+            $bersih += (float) $r['total_cm_tagih'];
+        }
+        $twot = $bersih - (float) $lama['dp'] - (float) $lama['dp_cbd'] - (float) $lama['retur'];
+        $vat  = $twot * (float) $lama['vat_persen'] / 100;
+        $this->db->where('id_book_invoice', $id)->update('tbl_book_invoice_exim_pot_tagih', array(
+            'total'       => round($total, 4),
+            'discount'    => round($total - $bersih, 4),
+            'twot'        => round($twot, 4),
+            'vat'         => round($vat, 4),
+            'grand_total' => round($twot + $vat, 4),
+        ));
     }
 
     /**

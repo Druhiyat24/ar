@@ -2240,6 +2240,7 @@
                 out[PETA_SUM[sel]] = r[PETA_SUM[sel]] === undefined
                     ? '' : r[PETA_SUM[sel]];
             });
+            out.id = r.id === undefined ? '' : r.id;
             return out;
         });
     }
