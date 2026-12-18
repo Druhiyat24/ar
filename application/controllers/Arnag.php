@@ -4078,6 +4078,18 @@ public function proforma_detail_json($id, $sumber = 'PI')
 
     echo json_encode(array('status' => TRUE, 'header' => $header, 'baris' => $baris));
 }
+/**
+ * Cetakan PDF Proforma Invoice.
+ *
+ * Ruas kedua memilih versinya:
+ *   (kosong) - versi biasa, bertanda terbit elektronik APPROVED
+ *   'ttd'    - versi tanda tangan manual: stempelnya dilepas, diganti
+ *              kolom tanda tangan di bawah blok pembayaran. Dipakai
+ *              knitting; tombolnya cuma muncul untuk PI NAK.
+ *
+ * Nilai lain diabaikan - tautan lama membawa mode ringkas/detail dan
+ * tidak boleh error.
+ */
 public function report_proforma_invoice($id, $mode = '')
 {
     if (!$this->session->userdata('username')) {
@@ -4085,6 +4097,7 @@ public function report_proforma_invoice($id, $mode = '')
     }
         //   
     $mpdf = new \Mpdf\Mpdf();
+    $data['pi_ttd_manual'] = strtolower(trim((string) $mode)) === 'ttd';
     $data['data_proforma_invoice'] = $this->Model_nag->report_proforma_invoice($id);
     $data['data_proforma_invoice_detail'] = $this->Model_nag->report_proforma_invoice_detail($id);
     $data['data_proforma_invoice_total'] = $this->Model_nag->report_proforma_invoice_total($id);
@@ -4110,13 +4123,20 @@ public function report_proforma_invoice($id, $mode = '')
 }
 
     //ubah september
-public function report_proforma_invoice_cbd($id)
+/**
+ * Cetakan PDF Proforma Invoice DP & CBD.
+ *
+ * Ruas keduanya sama dengan report_proforma_invoice(): 'ttd' untuk versi
+ * tanda tangan manual.
+ */
+public function report_proforma_invoice_cbd($id, $mode = '')
 {
     if (!$this->session->userdata('username')) {
         redirect('auth');
     }
         //   
     $mpdf = new \Mpdf\Mpdf();
+    $data['pi_ttd_manual'] = strtolower(trim((string) $mode)) === 'ttd';
     $data['data_proforma_invoice_cbd'] = $this->Model_nag->report_proforma_invoice_cbd($id);
     $data['data_proforma_invoice_detail_cbd'] = $this->Model_nag->report_proforma_invoice_detail_cbd($id);
     $data['data_proforma_invoice_total_cbd'] = $this->Model_nag->report_proforma_invoice_total_cbd($id);

@@ -101,6 +101,19 @@ $sudah_approve = in_array(
     array('SECOND APPROVED', 'APPROVED'),
     true
 );
+
+/* ---- Versi tanda tangan manual ----
+   Cetakan kedua untuk knitting: stempel APPROVED-nya dilepas dan diganti
+   kolom tanda tangan basah. Dipakai buyer yang mensyaratkan lembar
+   bertanda tangan, bukan dokumen terbit elektronik - jadi dua-duanya harus
+   ada, bukan yang satu menggantikan yang lain.
+
+   Nama penanda tangannya SENGAJA dikosongkan: yang menandatangani berbeda
+   per transaksi, jadi diisi tangan sesudah dicetak.
+
+   Dinyalakan dari Arnag::report_proforma_invoice() lewat ruas kedua
+   alamatnya ('.../report_proforma_invoice/28/ttd'). */
+$ttd_manual = !empty($pi_ttd_manual);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -160,6 +173,19 @@ $sudah_approve = in_array(
         .rek .lbl { width: 116px; font-weight: bold; }
         .rek .titik { width: 10px; }
         .sekat { border-left: 1px solid #e6e6e6; padding-left: 16px; }
+
+        /* ---- Kolom tanda tangan manual ----
+           Garisnya hitam tipis, semua isinya rata tengah - bentuknya
+           mengikuti lembar tanda tangan yang selama ini dipakai knitting. */
+        .ttd { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 26px; page-break-inside: avoid; }
+        .ttd td { border: 1px solid #222222; padding: 5px 6px; text-align: center; vertical-align: bottom; }
+        /* Namanya BUKAN .judul: kelas itu sudah dipakai judul dokumen
+           (25px, merah), dan kalau dipakai lagi di sini tulisan kepala
+           kolomnya ikut jadi besar & merah. */
+        .ttd .tajuk { vertical-align: middle; font-size: 11px; font-weight: normal; color: #222222; }
+        /* Ruang tanda tangannya: nama penanda tangan ditulis tangan di sini. */
+        .ttd .ruang { height: 24mm; }
+        .ttd .peran { font-size: 10.5px; }
 
         /* ---- Kaki halaman ---- */
         .kaki { width: 100%; font-size: 8.5px; border-top: 1px solid #f0cbcf; }
@@ -331,8 +357,11 @@ $sudah_approve = in_array(
                     <?php endif; ?>
                 </table>
             </td>
-            <td width="46%" class="sekat">
-                <?php if ($sudah_approve) : ?>
+            <!-- Garis pemisahnya ikut dilepas di versi tanda tangan manual:
+                 tanpa stempel, sebelah kanannya memang kosong - garis yang
+                 berdiri sendiri cuma kelihatan seperti sisa. -->
+            <td width="46%"<?= $ttd_manual ? '' : ' class="sekat"'; ?>>
+                <?php if ($sudah_approve && !$ttd_manual) : ?>
                     <!-- Seluruh panel (kotak, ikon, teks) satu SVG - mPDF tidak
                          mengecat latar/garis blok di dalam sel tabel dengan
                          benar, hasilnya belang per baris teks. -->
@@ -341,6 +370,33 @@ $sudah_approve = in_array(
             </td>
         </tr>
     </table>
+
+    <?php if ($ttd_manual) : ?>
+        <!-- Baris tengahnya dibiarkan kosong - itu ruang tanda tangan, dan
+             namanya memang diisi tangan sesudah dicetak. -->
+        <table class="ttd">
+            <tr>
+                <td class="tajuk">Accepted and Confirm By :</td>
+                <td class="tajuk" colspan="2">Confirm By :</td>
+                <td class="tajuk">Approved By :</td>
+            </tr>
+            <!-- Lebar kolomnya ditulis di baris INI, bukan di baris judulnya:
+                 baris judul punya sel ber-colspan, dan mPDF membagi lebarnya
+                 sendiri kalau dipakai sebagai acuan. -->
+            <tr>
+                <td class="ruang" width="25%">&nbsp;</td>
+                <td class="ruang" width="25%">&nbsp;</td>
+                <td class="ruang" width="25%">&nbsp;</td>
+                <td class="ruang" width="25%">&nbsp;</td>
+            </tr>
+            <tr>
+                <td class="peran">( BUYER )</td>
+                <td class="peran">( SALES )</td>
+                <td class="peran">( CHECKED BY )</td>
+                <td class="peran">&nbsp;</td>
+            </tr>
+        </table>
+    <?php endif; ?>
 
 </body>
 

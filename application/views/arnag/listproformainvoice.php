@@ -78,6 +78,37 @@
 }
 .nag-skin #table-list-proforma-invoice .btn i { font-size: 10.5px; }
 
+/* ---- Menu Print (knitting punya dua versi cetakan) ----
+   Menunya dititipkan ke <body> waktu dibuka - lihat pi_list_dropdown_lepas()
+   di crud-nag.js - jadi gayanya tidak bisa di-scope ke .nag-skin. */
+.dropdown-menu.pi-cetak-menu {
+  min-width: 232px;
+  padding: 5px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, .16);
+}
+.dropdown-menu.pi-cetak-menu .dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: #1e293b;
+  font-size: 12.5px;
+  white-space: normal;
+}
+.dropdown-menu.pi-cetak-menu .dropdown-item > i {
+  width: 16px;
+  text-align: center;
+  color: #2c5282;
+}
+.dropdown-menu.pi-cetak-menu .dropdown-item:hover,
+.dropdown-menu.pi-cetak-menu .dropdown-item:focus {
+  background: #eef4fb;
+  color: #0f172a;
+}
+
 /* Dialog Swal - gayanya disamakan dengan layar Proforma Invoice. Dipasang ke
    .swal2-popup langsung karena dialognya dipanggil dari crud-nag.js yang
    dipakai bareng layar lain; berkas gaya ini cuma dimuat di sini. */

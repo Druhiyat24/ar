@@ -8241,7 +8241,22 @@ function nag_tgl_inggris(nilai) {
 						if (post) {
 							aksi += '<button type="button" class="btn btn-info btn-sm" onclick="location.href=\'edit_proforma_invoice/' + item.id + '/\'"><i class="fas fa-pen"></i> Edit</button> ';
 						}
-						aksi += '<button id="print_inv_pi" name="print_inv_pi" type="button" class="btn btn-primary btn-sm" onclick="' + (cbd ? 'print_proforma_invoice_cbd' : 'print_proforma_invoice') + '(' + item.id + ')"><i class="fa fa-print"></i> Print</button>';
+						// Knitting punya DUA cetakan: yang biasa - terbit
+						// elektronik, berstempel APPROVED - dan versi tanda tangan
+						// manual untuk buyer yang mensyaratkan lembar bertanda
+						// tangan basah. Garment tetap satu tombol seperti semula.
+						var nak = String(item.profit_center || '').trim().toUpperCase() === 'NAK';
+						var cetak = cbd ? 'print_proforma_invoice_cbd' : 'print_proforma_invoice';
+						if (nak) {
+							aksi += '<div class="btn-group dropdown">'
+								+ '<button type="button" class="btn btn-primary btn-sm dropdown-toggle" data-toggle="dropdown" data-display="static" aria-haspopup="true" aria-expanded="false" title="Print"><i class="fa fa-print"></i> Print</button>'
+								+ '<div class="dropdown-menu dropdown-menu-right pi-cetak-menu">'
+								+ '<a class="dropdown-item" href="#" onclick="' + cetak + '(' + item.id + '); return false;"><i class="fa fa-file-invoice"></i> Proforma Invoice</a>'
+								+ '<a class="dropdown-item" href="#" onclick="' + cetak + '_ttd(' + item.id + '); return false;"><i class="fa fa-pen-nib"></i> Proforma Invoice (Manual Sign)</a>'
+								+ '</div></div>';
+						} else {
+							aksi += '<button id="print_inv_pi" name="print_inv_pi" type="button" class="btn btn-primary btn-sm" onclick="' + cetak + '(' + item.id + ')"><i class="fa fa-print"></i> Print</button>';
+						}
 						if (post) {
 							aksi += ' <button type="button" class="btn btn-danger btn-sm" onclick="batal_proforma_invoice(' + item.id + ', ' + (cbd ? 1 : 0) + ')"><i class="fa fa-times"></i> Cancel</button>';
 						}
@@ -8326,6 +8341,41 @@ function pi_list_dt_pasang() {
 	});
 	// Saringan jenis yang sedang dipilih ikut dipasang lagi.
 	saring_tipe_proforma();
+	pi_list_dropdown_lepas();
+}
+
+/**
+ * Menu Print di kolom Action dititipkan ke <body> waktu dibuka.
+ *
+ * Sama alasannya dengan List Invoice (inv_list_dropdown_lepas): menu yang
+ * digambar di dalam tabel ikut terpotong kotak kartunya, apalagi di baris
+ * paling bawah. Begitu ditutup, menunya dikembalikan ke tempat asalnya.
+ */
+function pi_list_dropdown_lepas() {
+	$(document)
+		.off('show.bs.dropdown.pidrop hidden.bs.dropdown.pidrop')
+		.on('show.bs.dropdown.pidrop', '#table-list-proforma-invoice .dropdown', function () {
+			var tombol = $(this).children('.dropdown-toggle')[0];
+			var $menu = $(this).find('.dropdown-menu');
+			if (!tombol || !$menu.length) { return; }
+			var r = tombol.getBoundingClientRect();
+			var lebar = $menu.outerWidth() || 220;
+			$menu.data('piAsal', this).appendTo('body').css({
+				position: 'fixed',
+				top: Math.round(r.bottom + 2) + 'px',
+				left: Math.round(Math.min(r.left, $(window).width() - lebar - 8)) + 'px',
+				margin: 0,
+				zIndex: 1080
+			});
+		})
+		.on('hidden.bs.dropdown.pidrop', '#table-list-proforma-invoice .dropdown', function () {
+			$('body > .dropdown-menu').filter(function () {
+				return $(this).data('piAsal') !== undefined;
+			}).each(function () {
+				var asal = $(this).data('piAsal');
+				$(this).removeAttr('style').removeData('piAsal').appendTo(asal);
+			});
+		});
 }
 /**
  * Saring daftar menurut jenis proformanya (PI, PI NON SO, DP, CBD).
@@ -9506,6 +9556,26 @@ function print_proforma_invoice($id) {
 function print_proforma_invoice_cbd($id) {
 
 	window.open(".../../report_proforma_invoice_cbd/" + $id + "/");  	
+
+}
+
+/**
+ * Proforma Invoice versi TANDA TANGAN MANUAL.
+ *
+ * Isinya sama persis dengan cetakan biasa; yang berbeda stempel APPROVED-nya
+ * dilepas dan di bawah blok pembayaran disediakan kolom tanda tangan yang
+ * diisi tangan. Dipakai knitting - tombolnya cuma digambar untuk PI NAK
+ * (lihat cari_proforma_invoice()).
+ */
+function print_proforma_invoice_ttd($id) {
+
+	window.open(".../../report_proforma_invoice/" + $id + "/ttd/");
+
+}
+
+function print_proforma_invoice_cbd_ttd($id) {
+
+	window.open(".../../report_proforma_invoice_cbd/" + $id + "/ttd/");
 
 }
 

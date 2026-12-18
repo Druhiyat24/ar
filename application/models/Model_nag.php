@@ -4266,6 +4266,15 @@ function cari_proforma_invoice($dt_dari_inv, $dt_sampai_inv, $id_customer)
     // itu yang benar-benar ditagih lebih dulu.
     $nilai_dp = "IF(a.dp = '0', a.total, IF(a.tipe_dp = '%', (a.total * (a.dp/100)), a.dp))";
 
+    // Profit center-nya ikut dikirim: daftarnya memakainya untuk memutuskan
+    // cetakan mana yang ditawarkan - PI knitting punya versi kedua bertanda
+    // tangan manual. Kolomnya baru ada sesudah migrations/20261112, dan
+    // proforma lama kolomnya kosong, jadi nomornya dipakai sebagai cadangan:
+    // nomor knitting selalu membawa /NAK/.
+    $dari_no = "IF(a.no_proforma_invoice LIKE '%/NAK/%', 'NAK', 'NAG')";
+    $pc = $this->pi_profit_center_siap()
+        ? "IFNULL(NULLIF(a.profit_center, ''), $dari_no)" : $dari_no;
+
     // Header tanpa baris sama sekali tidak ditampilkan - itu sisa simpan yang
     // gagal, bukan proforma yang sah (lihat migrations/20261002).
     $ada_baris = "(EXISTS (SELECT 1 FROM tbl_invoice_proforma_detail_so x
@@ -4282,7 +4291,7 @@ function cari_proforma_invoice($dt_dari_inv, $dt_sampai_inv, $id_customer)
                    b.supplier AS customer, a.shipp, a.peb, c.type, a.status,
                    a.no_faktur_pajak,
                    FORMAT(IF($tipe_pi IN ('DP','CBD'), $nilai_dp, a.total), 2) AS amount,
-                   $tipe_pi AS type_pi,
+                   $tipe_pi AS type_pi, $pc AS profit_center,
                    IF($tipe_pi IN ('DP','CBD'), 'CBD', 'PI') AS sumber
               FROM tbl_invoice_proforma AS a
         INNER JOIN mastersupplier AS b ON a.id_customer = b.Id_Supplier
@@ -4307,7 +4316,7 @@ function cari_proforma_invoice($dt_dari_inv, $dt_sampai_inv, $id_customer)
                DATE_FORMAT(a.tgl_proforma_inv, '%Y-%m-%d') AS date_pi,
                b.supplier AS customer, a.shipp, a.peb, c.type, a.status,
                a.no_faktur_pajak, FORMAT(a.total, 2) AS amount,
-               $tipe_pi AS type_pi, 'PI' AS sumber
+               $tipe_pi AS type_pi, $dari_no AS profit_center, 'PI' AS sumber
           FROM tbl_invoice_proforma AS a
     INNER JOIN mastersupplier AS b ON a.id_customer = b.Id_Supplier
     INNER JOIN tbl_type AS c ON a.id_type = c.id_type
@@ -4322,7 +4331,7 @@ function cari_proforma_invoice($dt_dari_inv, $dt_sampai_inv, $id_customer)
                DATE_FORMAT(a.tgl_proforma_inv, '%Y-%m-%d') AS date_pi,
                b.supplier AS customer, a.shipp, a.peb, c.type, a.status,
                a.no_faktur_pajak, FORMAT($nilai_dp, 2) AS amount,
-               $tipe_cbd AS type_pi, 'CBD' AS sumber
+               $tipe_cbd AS type_pi, $dari_no AS profit_center, 'CBD' AS sumber
           FROM tbl_invoice_proforma_dp_cbd AS a
     INNER JOIN mastersupplier AS b ON a.id_customer = b.Id_Supplier
     INNER JOIN tbl_type AS c ON a.id_type = c.id_type
