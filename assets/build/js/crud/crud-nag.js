@@ -1114,6 +1114,13 @@ function inv_cancel_kirim(id, no_invoice) {
 				+ ' Please note this invoice number and tell IT.</div>';
 		}
 
+		// Kalau server sempat mencetak sesuatu di luar JSON, isinya ikut
+		// ditampilkan: pembatalannya tetap jalan, tapi IT perlu tahu.
+		if (d.catatan) {
+			isi += '<div class="inv-swal-sisa">The server also printed this while cancelling:<br>'
+				+ inv_cancel_teks(d.catatan) + '</div>';
+		}
+
 		if (typeof Swal === 'undefined') {
 			cari_invoice();
 			return;
@@ -1126,24 +1133,46 @@ function inv_cancel_kirim(id, no_invoice) {
 			confirmButtonText: 'OK',
 			customClass: { popup: 'inv-swal' }
 		}).then(function () { cari_invoice(); });
-	}).fail(function (xhr) {
-		var sebab = (xhr && xhr.statusText === 'timeout')
-			? 'The server took too long to answer.'
-			: ((xhr && xhr.status) ? 'The server answered with HTTP ' + xhr.status + '.' : 'Connection failed.');
-		inv_cancel_gagal(no, sebab);
+	}).fail(function (xhr, jenis) {
+		inv_cancel_gagal(no, inv_cancel_sebab(xhr, jenis), jenis === 'parsererror');
 	});
 }
 
-function inv_cancel_gagal(no, sebab) {
+/**
+ * Alasan gagalnya, dibaca dari jawaban server dan bukan cuma kode HTTP-nya.
+ *
+ * Jawaban yang tidak terbaca (HTTP 200 tapi isinya bukan JSON) hampir selalu
+ * berarti ada tulisan lain - peringatan PHP, halaman error - yang menempel di
+ * depan balasannya. Potongan awalnya ikut ditampilkan; tanpa itu yang sampai ke
+ * layar cuma "HTTP 200" dan tidak ada yang bisa ditelusuri.
+ */
+function inv_cancel_sebab(xhr, jenis) {
+	if (xhr && xhr.statusText === 'timeout') { return 'The server took too long to answer.'; }
+	if (!xhr || !xhr.status) { return 'Connection failed.'; }
+	if (jenis !== 'parsererror') { return 'The server answered with HTTP ' + xhr.status + '.'; }
+
+	var isi = String(xhr.responseText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+	return 'The server answered with HTTP ' + xhr.status + ', but its answer could not be read'
+		+ (isi ? ': ' + inv_cancel_teks(isi.substring(0, 200)) : '.');
+}
+
+function inv_cancel_gagal(no, sebab, ragu) {
+	// ragu = jawabannya tidak terbaca, jadi tidak ada yang tahu prosesnya sampai
+	// mana. Menjanjikan "nothing was changed" di keadaan itu menyesatkan:
+	// pembatalannya bisa saja sudah jalan sampai habis.
+	var lanjut = ragu
+		? ' The cancellation may still have gone through - please check this invoice in the list before trying again.'
+		: ' Nothing was changed - you can try again.';
+
 	if (typeof Swal === 'undefined') {
-		alert('Cancel failed: ' + String(sebab).replace(/<[^>]+>/g, ''));
+		alert('Cancel failed: ' + String(sebab).replace(/<[^>]+>/g, '') + lanjut);
 		return;
 	}
 	Swal.fire({
 		icon: 'error',
 		title: 'Cancel failed',
-		html: 'Invoice <b>' + no + '</b> was not cancelled.'
-			+ '<p class="inv-swal-catatan">' + sebab + ' Nothing was changed - you can try again.</p>',
+		html: 'Invoice <b>' + no + '</b> ' + (ragu ? 'may not have been cancelled.' : 'was not cancelled.')
+			+ '<p class="inv-swal-catatan">' + sebab + lanjut + '</p>',
 		width: 500,
 		confirmButtonText: 'Close',
 		customClass: { popup: 'inv-swal' }

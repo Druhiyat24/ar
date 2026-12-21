@@ -1505,8 +1505,14 @@ public function cancel_invoice_json()
         return;
     }
 
+    // Apa pun yang sempat tercetak selama pembatalan - peringatan PHP,
+    // potongan halaman error - ditangkap di sini. Kalau dibiarkan, tulisan itu
+    // menempel di depan JSON-nya: browser tidak bisa lagi membaca balasannya,
+    // dan pembatalan yang sebenarnya berhasil pun terlihat gagal.
+    ob_start();
     $hasil = $this->_jalankan_cancel_invoice($id);
     $status_baru = $this->Model_nag->status_book_invoice($id);
+    $bocor = (string) ob_get_clean();
     $jadi_draft = strtoupper(trim($status_baru)) === 'DRAFT';
 
     echo json_encode(array(
@@ -1516,10 +1522,26 @@ public function cancel_invoice_json()
         'status_baru' => $status_baru,
         'baris'       => $hasil['baris'],
         'sj'          => $hasil['sj'],
+        'catatan'     => $this->_ringkas_bocor($bocor),
         'pesan'       => $jadi_draft ? ''
             : 'The invoice status is still ' . htmlspecialchars($status_baru, ENT_QUOTES, 'UTF-8')
               . ' - please check it again.',
     ));
+}
+
+/**
+ * Tulisan liar yang sempat tercetak selama proses, dipendekkan supaya layak
+ * ditempel di balasan JSON.
+ *
+ * Isinya biasanya peringatan PHP lengkap dengan tag HTML dan jalur berkas -
+ * yang berguna cuma kalimat pertamanya, jadi tagnya dibuang dan sisanya
+ * dipotong.
+ */
+private function _ringkas_bocor($teks)
+{
+    $bersih = trim(preg_replace('/\s+/', ' ', strip_tags((string) $teks)));
+    if ($bersih === '') { return ''; }
+    return (strlen($bersih) > 300) ? (substr($bersih, 0, 300) . ' ...') : $bersih;
 }
 
 public function cancel_invoice()
