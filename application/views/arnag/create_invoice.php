@@ -766,6 +766,17 @@
 .ci-swal .ci-swal-ringkas span { color: #64748b; }
 .ci-swal .ci-swal-ringkas b { color: #1e293b; text-align: right; font-variant-numeric: tabular-nums; }
 .ci-swal .ci-swal-ringkas .ci-swal-grand { background: #eef2f7; }
+/* Baris "Reason" di dialog Save failed: isinya kalimat dari server, bukan
+   angka - jadi ditumpuk ke bawah supaya kalimat panjang tetap terbaca utuh
+   dan tidak memaksa dialognya melebar. */
+.ci-swal .ci-swal-ringkas > div.ci-swal-sebab { display: block; }
+.ci-swal .ci-swal-ringkas > div.ci-swal-sebab b {
+  display: block;
+  margin-top: 2px;
+  text-align: left;
+  font-variant-numeric: normal;
+  overflow-wrap: anywhere;
+}
 .ci-swal .ci-swal-ringkas .ci-swal-grand b { color: #1e3a5f; font-size: 15px; }
 /* Daftar isian yang belum lengkap: tiap baris punya ikon, nama isian, dan
    keterangan singkat harus melakukan apa. */

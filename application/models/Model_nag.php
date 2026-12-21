@@ -13126,8 +13126,15 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
     function simpan_shipment_export($id_inv, $baris, $user, $now)
     {
         $id = (int) $id_inv;
-        if ($id < 1 || !$this->db->table_exists('tbl_book_invoice_exim_export_ship')) {
-            return array('gagal' => 'Shipment Details table is not ready yet.');
+        // Dua sebab yang jauh berbeda, jadi pesannya dipisah: booking yang
+        // belum punya id invoice itu salah layar, tabel yang belum ada itu
+        // migrasi yang belum dijalankan.
+        if ($id < 1) {
+            return array('gagal' => 'This invoice has no booking id, so Shipment Details cannot be saved.');
+        }
+        if (!$this->db->table_exists('tbl_book_invoice_exim_export_ship')) {
+            return array('gagal' => 'Shipment Details table is not ready yet. '
+                                  . 'Please run migrations/20260917_invoice_exim_export.sql first.');
         }
 
         $h = $this->db->query(
@@ -13142,16 +13149,22 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
         }
 
         $this->db->trans_start();
-        $this->db->query(
+        // Alasan dari database dicatat DI SINI, sesaat setelah perintahnya
+        // gagal: sesudah trans_complete() keterangannya sudah tertimpa
+        // perintah rollback, dan yang sampai ke layar tinggal "HTTP 422".
+        $sebab = '';
+        if (!$this->db->query(
             "DELETE FROM tbl_book_invoice_exim_export_ship WHERE id_book_invoice = ?",
             array($id)
-        );
+        )) {
+            $sebab = $this->_sebab_db();
+        }
 
         $urut = 0;
         foreach ((array) $baris as $r) {
             if (!is_array($r)) { continue; }
             $urut++;
-            $this->db->insert('tbl_book_invoice_exim_export_ship',
+            $ok = $this->db->insert('tbl_book_invoice_exim_export_ship',
                 array(
                     'id_book_invoice' => $id,
                     'no_invoice'      => (string) $h['no_invoice'],
@@ -13159,13 +13172,35 @@ function cancel_duedate_update($id, $doc_number, $user_cancel)
                     'created_by'      => $user,
                     'created_at'      => $now,
                 ) + $this->_rapikan_shipment($r));
+            if (!$ok && $sebab === '') {
+                $sebab = 'shipment row ' . $urut . ' - ' . $this->_sebab_db();
+            }
         }
 
         $this->db->trans_complete();
         if (!$this->db->trans_status()) {
-            return array('gagal' => 'Shipment Details could not be saved.');
+            return array('gagal' => 'Shipment Details could not be saved.'
+                                  . ($sebab === '' ? '' : ' [' . $sebab . ']'));
         }
         return array('baris' => $urut);
+    }
+
+    /**
+     * Keterangan error database yang terakhir, siap ditempel di balasan JSON.
+     *
+     * Dipakai langkah simpan yang balasannya cuma 'gagal'. Tanpa ini user
+     * cuma melihat "HTTP 422" di dialog Save failed - tidak ada petunjuk
+     * kolom mana yang menolak, jadi tidak ada yang bisa diperbaiki sendiri.
+     * Hanya berguna waktu db_debug mati (server live): dengan db_debug
+     * menyala, CodeIgniter sudah menghentikan permintaannya lebih dulu.
+     */
+    private function _sebab_db()
+    {
+        $e = $this->db->error();
+        $pesan = isset($e['message']) ? trim((string) $e['message']) : '';
+        if ($pesan === '') { return 'the database did not say why'; }
+        $kode = isset($e['code']) ? trim((string) $e['code']) : '';
+        return ($kode === '' || $kode === '0') ? $pesan : $kode . ': ' . $pesan;
     }
 
     /**

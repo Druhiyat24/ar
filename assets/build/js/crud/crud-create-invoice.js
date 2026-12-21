@@ -2516,10 +2516,15 @@
         var http = (g.xhr && g.xhr.statusText === 'timeout')
             ? ' (timed out)'
             : ((g.xhr && g.xhr.status) ? ' (HTTP ' + g.xhr.status + ')' : '');
+        // Alasan dari server ikut ditulis. "HTTP 422" tidak memberi tahu
+        // apa pun, padahal servernya sudah menyebutkan sebabnya - tanpa baris
+        // ini user tidak punya apa pun untuk diperbaiki.
+        var sebab = sebabGagal(g.xhr);
         var isi = 'The invoice was not saved completely.'
             + '<div class="ci-swal-ringkas">'
             + '<div><span>Stopped at</span><b>Step ' + nomor + ' of ' + total + '</b></div>'
             + '<div><span>Failed step</span><b>' + teks(g.nama) + http + '</b></div>'
+            + '<div class="ci-swal-sebab"><span>Reason</span><b>' + teks(sebab) + '</b></div>'
             + '</div>'
             + '<p class="ci-swal-catatan">Try Again continues from this step - the steps that already'
             + ' went through are not repeated, so nothing is saved twice. If you close this, pressing'
@@ -2527,7 +2532,7 @@
 
         if (typeof Swal === 'undefined') {
             alert('Save failed at step ' + nomor + ' of ' + total + ': ' + g.nama
-                + '. Press Save again to continue from this step.');
+                + '. ' + sebab + ' Press Save again to continue from this step.');
             return;
         }
         Swal.fire({
