@@ -597,7 +597,12 @@ class Model_nag extends CI_Model
             );
         }
 
-        return $hasil;
+        // Tidak ada yang memakai nilai baliknya - yang penting salinannya sudah
+        // dibuat. Dulu barisnya "return $hasil" padahal $hasil tidak pernah
+        // diisi: peringatan PHP-nya ikut tercetak ke layar, menempel di depan
+        // balasan JSON Cancel Invoice, dan membuat pembatalan yang berhasil
+        // terlihat gagal.
+        return TRUE;
     }
 
     function cancel_invoice($id)
