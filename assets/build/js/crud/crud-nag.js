@@ -5084,6 +5084,121 @@ async function retry_approve_invoice_second(){
 	}
 }
 
+// Tombol Set Back. Invoice yang sudah menunggu approval kedua kadang harus
+// mundur lagi - angkanya keliru, SJ-nya salah, atau approval pertamanya memang
+// tidak sengaja. Dua tujuannya sengaja dipisah karena akibatnya jauh berbeda,
+// dan keduanya dijelaskan di dialog sebelum dipilih - bukan cuma namanya.
+function inv_appv_set_back() {
+	var terpilih = inv_appv_terpilih();
+	if (!terpilih.length) {
+		Swal.fire({
+			icon: 'info',
+			title: 'Nothing Selected',
+			text: 'Please tick the invoice you want to set back first.'
+		});
+		return;
+	}
+
+	// Ke DRAFT isinya dibongkar, jadi haknya sama dengan Cancel di List Invoice.
+	// Yang tidak punya hak itu tidak usah ditawari pilihannya.
+	var bolehDraft = window.INV_BOLEH_CANCEL !== false;
+	var nomor = terpilih.map(function (id) {
+		return (INV_APPV_DATA[id] && INV_APPV_DATA[id].no_invoice) || id;
+	});
+
+	Swal.fire({
+		icon: 'question',
+		title: 'Set invoice back?',
+		html: '<div class="inv-setback-lead"><b>' + terpilih.length + '</b> invoice'
+			+ (terpilih.length > 1 ? 's' : '') + ' will leave the second approval list</div>'
+			+ '<div class="inv-setback-daftar">'
+			+ nomor.slice(0, 8).map(function (no) { return '<span>' + inv_list_teks(no) + '</span>'; }).join('')
+			+ (nomor.length > 8 ? '<span class="is-sisa">and ' + (nomor.length - 8) + ' more</span>' : '')
+			+ '</div>'
+			+ '<div class="inv-setback-pilih">'
+			+ '<div class="is-post"><i class="fas fa-undo"></i><div>'
+			+ '<b>Back to POST</b><span>The first approval is undone. The invoice keeps its rows'
+			+ ' and its SJ, and waits in the First Approval list again.</span></div></div>'
+			+ (bolehDraft
+				? '<div class="is-draft"><i class="fas fa-eraser"></i><div>'
+				+ '<b>Back to DRAFT</b><span>Same as Cancel in List Invoice: the rows are archived'
+				+ ' then removed and every SJ becomes available again. The invoice number is kept.</span></div></div>'
+				: '')
+			+ '</div>',
+		width: 560,
+		customClass: { popup: 'inv-setback-swal' },
+		showDenyButton: bolehDraft,
+		showCancelButton: true,
+		confirmButtonText: '<i class="fas fa-undo"></i> Back to POST',
+		denyButtonText: '<i class="fas fa-eraser"></i> Back to DRAFT',
+		cancelButtonText: 'Close',
+		reverseButtons: true
+	}).then(function (r) {
+		if (r && r.isConfirmed) { inv_appv_kirim_set_back(terpilih, 'POST'); }
+		else if (r && r.isDenied) { inv_appv_kirim_set_back(terpilih, 'DRAFT'); }
+	});
+}
+
+// Satu permintaan per invoice - sama dengan Approve, supaya satu invoice yang
+// gagal tidak ikut menjatuhkan yang lain. Hasilnya dihitung dari jawaban
+// server, bukan dari "terkirim".
+async function inv_appv_kirim_set_back(terpilih, tujuan) {
+	Swal.fire({
+		title: 'Setting back...',
+		html: 'Please wait, moving <b>' + terpilih.length + ' invoice</b> back to ' + tujuan + '.',
+		allowOutsideClick: false,
+		allowEscapeKey: false,
+		showConfirmButton: false,
+		didOpen: function () { Swal.showLoading(); }
+	});
+
+	var hasil = await Promise.all(terpilih.map(function (id) {
+		return new Promise(function (resolve) {
+			$.ajax({
+				url: 'set_back_invoice_json/',
+				type: 'POST',
+				data: { id_inv: id, tujuan: tujuan },
+				dataType: 'JSON',
+				timeout: 120000
+			}).done(function (d) {
+				resolve({ id: id, ok: !!(d && d.status),
+				          pesan: (d && d.pesan) ? d.pesan : 'The server did not confirm the change.' });
+			}).fail(function (xhr, jenis) {
+				// inv_cancel_sebab() juga membaca jawaban yang tidak terbaca
+				// (HTTP 200 tapi bukan JSON) - lihat Cancel di List Invoice.
+				resolve({ id: id, ok: false, pesan: inv_cancel_sebab(xhr, jenis) });
+			});
+		});
+	}));
+
+	var berhasil = hasil.filter(function (h) { return h.ok; }).length;
+	var gagal = hasil.filter(function (h) { return !h.ok; });
+
+	if (!gagal.length) {
+		Swal.fire({
+			icon: 'success',
+			title: 'Set back',
+			text: berhasil + ' invoice is now ' + tujuan + '.',
+			timer: 2200,
+			showConfirmButton: false
+		});
+	} else {
+		Swal.fire({
+			icon: berhasil ? 'warning' : 'error',
+			title: berhasil ? 'Partly done' : 'Set back failed',
+			html: 'Set back: <b>' + berhasil + ' invoice</b>'
+				+ '<br>Failed: <b style="color:#c0392b">' + gagal.length + ' invoice</b>'
+				+ '<div class="dn-swal-catatan">' + gagal[0].pesan + '</div>',
+			width: 520,
+			confirmButtonText: 'Close'
+		});
+	}
+
+	// Daftarnya diambil ulang: yang sudah mundur hilang dari layar ini, yang
+	// gagal tetap tercentang supaya bisa dicoba lagi.
+	cari_invoice_second_approv();
+}
+
 /** Tombol Approved di dialog Second Approval - lihat refresh_pi(). */
 async function refresh_pi_second(){
 	await pi_selesaikan_approve(approve_profinvoice_second, cari_proforma_invoice_second_approv,

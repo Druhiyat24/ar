@@ -1118,6 +1118,27 @@ private function peta_bank_invoice(array $no_invoices)
     $esc = array_map(function ($v) { return "'" . $this->db->escape_str($v) . "'"; }, $no_invoices);
     $in_list = implode(',', $esc);
 
+    // Saldo awal punya rekening sendiri sesudah
+    // migrations/20261224_saldoawal_ar_bank.sql dijalankan. Selama kolomnya
+    // belum ada, cabang ini DILEWATI - kode yang sudah ter-pull tetap jalan,
+    // saldo awal cuma kembali bertanda '-' seperti sebelumnya.
+    //
+    // Jenisnya ditentukan dari pola nomornya, bukan dari tabel asal: saldo
+    // awal memang tidak punya tabel asal lain, nomornya sendiri satu-satunya
+    // penanda. urut_sumber 4 - kalau nomornya kebetulan juga ada di tabel
+    // dokumen betulan, yang menang tetap dokumennya.
+    $cabang_saldo = '';
+    if ($this->db->field_exists('id_bank', 'saldoawal_ar')) {
+        $cabang_saldo = "
+        UNION ALL
+        SELECT sa.no_invoice,
+               IF(sa.no_invoice LIKE '%DN/%', 'Debit Note', 'Invoice'), 4,
+               mb.nama_bank, mb.no_rek
+        FROM saldoawal_ar sa
+        LEFT JOIN masterbank mb ON mb.id = sa.id_bank
+        WHERE sa.no_invoice IN ($in_list)";
+    }
+
     // urut_sumber menentukan siapa yang menang kalau satu nomor kebetulan
     // ada di dua tabel - bukan urutan baris hasil, yang tidak dijamin MySQL.
     $baris = $this->db->query("
@@ -1136,6 +1157,7 @@ private function peta_bank_invoice(array $no_invoices)
         FROM tbl_debitnote_h dn
         LEFT JOIN masterbank mb ON mb.no_rek = dn.akun
         WHERE dn.no_dn IN ($in_list)
+        $cabang_saldo
     ")->result_array();
 
     $peta = array();
@@ -1166,6 +1188,20 @@ private function jenis_bank_baris($peta, $no_invoice)
         return array($peta[$no_invoice]['doc_type'], $peta[$no_invoice]['bank_acc']);
     }
     return array((strpos((string) $no_invoice, 'DN/') !== false) ? 'Debit Note' : 'Invoice', '-');
+}
+
+/**
+ * Kolom Type / Bank dianggap BELUM TERISI kalau isinya kosong ATAU '-'.
+ *
+ * Tanda '-' itu bukan jawaban, cuma penanda "waktu itu tidak ketemu di
+ * tabel mana pun". Saldo awal dulu selalu begitu - sekarang rekeningnya
+ * ada (lihat migrations/20261224_saldoawal_ar_bank.sql), jadi dokumen yang
+ * terlanjur menyimpan '-' harus ikut terbaca benar waktu dibuka lagi.
+ */
+private function bank_belum_terisi($v)
+{
+    $v = trim((string) $v);
+    return ($v === '' || $v === '-');
 }
 
 private function _attach_receivable_breakdown($rows)
@@ -1806,6 +1842,33 @@ public function get_history_projection_detail($doc_number)
     $header = $this->db->get_where('tbl_history_projection_h', ['doc_number' => $doc_number])->row_array();
     $detail = $this->db->get_where('tbl_history_projection_det', ['doc_number' => $doc_number])->result_array();
 
+    // Type & Bank yang di potretnya masih kosong atau '-' ditambal dari
+    // tabel dokumennya SEKARANG - persis seperti yang sudah lama dilakukan
+    // layar Realization, lewat satu pintu yang sama.
+    //
+    // Yang PERNAH terisi tidak disentuh: itu rekening yang benar-benar
+    // tercantum waktu dokumennya disimpan, dan potret memang tidak boleh
+    // berubah sendiri. Hasil tambalan ini juga sengaja tidak ditulis balik
+    // ke tabelnya - cuma dipakai untuk menampilkan.
+    //
+    // Lewat sini modal Detail, unduhan Excel, dan cetakan PDF ikut terbaca
+    // sama - ketiganya memanggil fungsi ini.
+    $belum = array();
+    foreach ($detail as $d) {
+        $jenis_kosong = $this->bank_belum_terisi(isset($d['doc_type']) ? $d['doc_type'] : '');
+        $bank_kosong  = $this->bank_belum_terisi(isset($d['bank_acc']) ? $d['bank_acc'] : '');
+        if ($jenis_kosong || $bank_kosong) { $belum[] = $d['no_invoice']; }
+    }
+    if ($belum) {
+        $petaBank = $this->peta_bank_invoice(array_values(array_unique($belum)));
+        foreach ($detail as &$d) {
+            list($jenis, $bank) = $this->jenis_bank_baris($petaBank, $d['no_invoice']);
+            if ($this->bank_belum_terisi(isset($d['doc_type']) ? $d['doc_type'] : '')) { $d['doc_type'] = $jenis; }
+            if ($this->bank_belum_terisi(isset($d['bank_acc']) ? $d['bank_acc'] : '')) { $d['bank_acc'] = $bank; }
+        }
+        unset($d);
+    }
+
     return ['header' => $header, 'detail' => $detail];
 }
 
@@ -2358,14 +2421,15 @@ public function realization_report($doc_number)
     // yang tersedia, dan sengaja tidak ditulis balik ke potretnya.
     $belum = array();
     foreach ($inv as $no => $b) {
-        if ($b['doc_type'] === '' || $b['bank_acc'] === '') { $belum[] = $no; }
+        if ($this->bank_belum_terisi($b['doc_type'])
+         || $this->bank_belum_terisi($b['bank_acc'])) { $belum[] = $no; }
     }
     if ($belum) {
         $petaBank = $this->peta_bank_invoice($belum);
         foreach ($belum as $no) {
             list($jenis, $bank) = $this->jenis_bank_baris($petaBank, $no);
-            if ($inv[$no]['doc_type'] === '') { $inv[$no]['doc_type'] = $jenis; }
-            if ($inv[$no]['bank_acc'] === '') { $inv[$no]['bank_acc'] = $bank; }
+            if ($this->bank_belum_terisi($inv[$no]['doc_type'])) { $inv[$no]['doc_type'] = $jenis; }
+            if ($this->bank_belum_terisi($inv[$no]['bank_acc'])) { $inv[$no]['bank_acc'] = $bank; }
         }
     }
 

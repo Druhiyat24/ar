@@ -3369,6 +3369,10 @@ public function approvalinvoice()
 
     $data['title'] = 'Second Approval Invoice';
     $data['profit_center'] = $this->Model_nag->cari_profit_center();
+    // Tombol Set Back ke DRAFT membongkar isi invoicenya, jadi haknya sama
+    // dengan Cancel di List Invoice - layarnya perlu tahu supaya pilihan yang
+    // tidak boleh dipakai tidak usah ditawarkan.
+    $data['boleh_cancel'] = $this->boleh_cancel_invoice();
     $data['user'] = $this->db->get_where('userpassword', ['username' => $this->session->userdata('username')])->row_array();
     $data['user_access_1'] = $this->Model_nag->load_user_access_1($this->session->userdata('username'));
     $data['user_access_2'] = $this->Model_nag->load_user_access_2($this->session->userdata('username'));
@@ -3539,6 +3543,86 @@ public function approve_invoice_second()
     } else {
         echo json_encode(['status' => true, 'no_doc' => $no_doc]);
     }
+}
+
+/**
+ * Kembalikan invoice yang menunggu Second Approval ke POST atau DRAFT.
+ *
+ * Dua tujuan dengan akibat yang jauh berbeda, jadi mana yang dipakai harus
+ * disebut pemanggilnya - tidak ditebak di sini:
+ *   POST  - approval pertamanya dicabut. Isi invoicenya tidak disentuh; dia
+ *           cuma mundur satu langkah ke layar First Approval.
+ *   DRAFT - sama persis dengan Cancel di List Invoice (lihat
+ *           _jalankan_cancel_invoice): isinya diarsipkan lalu dihapus, SJ-nya
+ *           bebas lagi, nomor invoicenya tetap dipegang bookingnya.
+ *
+ * Yang boleh disentuh hanya yang statusnya masih FIRST APPROVED. Yang sudah
+ * SECOND APPROVED jurnalnya sudah terbentuk - itu urusan Reverse Document.
+ */
+public function set_back_invoice_json()
+{
+    if (!$this->session->userdata('username')) {
+        echo json_encode(array('status' => FALSE, 'pesan' => 'Session expired, please log in again.'));
+        return;
+    }
+
+    $tujuan = strtoupper(trim((string) $this->input->post('tujuan')));
+    if (!in_array($tujuan, array('POST', 'DRAFT'), TRUE)) {
+        echo json_encode(array('status' => FALSE,
+            'pesan' => 'Unknown target status - please reload the page and try again.'));
+        return;
+    }
+    // Yang ke DRAFT benar-benar membongkar isinya, jadi haknya disamakan dengan
+    // Cancel. Yang ke POST cuma mencabut persetujuan yang baru saja diberikan.
+    if ($tujuan === 'DRAFT' && !$this->boleh_cancel_invoice()) {
+        echo json_encode(array('status' => FALSE,
+            'pesan' => 'Your user is not allowed to send invoices back to DRAFT. Please ask the finance admin.'));
+        return;
+    }
+
+    $id = (int) $this->input->post('id_inv');
+    $inv = $id ? $this->Model_nag->getType($id) : null;
+    if (!$inv) {
+        echo json_encode(array('status' => FALSE, 'pesan' => 'Invoice not found - please refresh the list.'));
+        return;
+    }
+
+    $status_lama = $this->Model_nag->status_book_invoice($id);
+    if (strtoupper(trim($status_lama)) !== 'FIRST APPROVED') {
+        echo json_encode(array('status' => FALSE,
+            'pesan' => 'Only invoices waiting for second approval can be set back. This one is <b>'
+                . htmlspecialchars($status_lama, ENT_QUOTES, 'UTF-8') . '</b>.'));
+        return;
+    }
+
+    // Lihat cancel_invoice_json(): tulisan liar ditadah supaya balasannya tetap
+    // JSON utuh, dan statusnya dibaca ULANG dari database sesudah prosesnya
+    // jalan - yang dilaporkan keadaan sebenarnya, bukan sekadar "terkirim".
+    ob_start();
+    if ($tujuan === 'DRAFT') {
+        $this->_jalankan_cancel_invoice($id);
+    } else {
+        $this->Model_nag->batal_first_approve($id);
+    }
+    $status_baru = $this->Model_nag->status_book_invoice($id);
+    $bocor = (string) ob_get_clean();
+
+    $jadi = strtoupper(trim($status_baru)) === $tujuan;
+    if ($jadi) {
+        $this->log_booking_invoice('Set Back Invoice', $inv->no_invoice,
+            'Status ' . $status_lama . ' -> ' . $status_baru);
+    }
+
+    echo json_encode(array(
+        'status'      => $jadi,
+        'no_invoice'  => $inv->no_invoice,
+        'status_lama' => $status_lama,
+        'status_baru' => $status_baru,
+        'catatan'     => $this->_ringkas_bocor($bocor),
+        'pesan'       => $jadi ? ''
+            : 'The invoice status is still ' . htmlspecialchars($status_baru, ENT_QUOTES, 'UTF-8')
+              . ' - please check it again.',
+    ));
 }
 
 public function approve_profinvoice_second()

@@ -1561,7 +1561,8 @@ function updateInvoiceNumber() {
           "Invoice Manual": "INM",
           "Kwitansi": "KWT",
           "Debit Note": "DBN",
-          "Alokasi": "ALK"
+          "Alokasi": "ALK",
+          "Proforma Invoice": "PRI"
         };
 
     const currentCode = rvsInput.value; // misal: RVS/INV/0725/00001

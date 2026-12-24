@@ -2654,6 +2654,27 @@ function approve_invoice($id, $created_by, $created_date)
 return $hasil;
 }
 
+/**
+ * Cabut first approval - invoicenya kembali menunggu di layar First Approval.
+ *
+ * Isinya tidak disentuh sama sekali: baris, potongan, dan penanda SJ-nya tetap
+ * seperti semula, cuma persetujuannya yang dilepas. Jejak approval kedua ikut
+ * dikosongkan supaya tidak ada sisa nama penyetuju di invoice yang belum
+ * disetujui siapa pun.
+ *
+ * Dibatasi ke FIRST APPROVED: yang sudah SECOND APPROVED jurnalnya sudah
+ * terbentuk, dan menurunkannya begitu saja meninggalkan jurnal tanpa invoice -
+ * itu urusan Reverse Document.
+ */
+function batal_first_approve($id)
+{
+    $this->db->query("UPDATE tbl_book_invoice
+                         SET status = 'POST', first_approve_by = NULL, first_approve_date = NULL,
+                             second_approve_by = NULL, second_approve_date = NULL
+                       WHERE id = ? AND status = 'FIRST APPROVED'", array((int) $id));
+    return $this->db->affected_rows() > 0;
+}
+
     //ubah september
 /**
  * First Approve sebuah Proforma Invoice - semua jenis, termasuk DP & CBD.
@@ -7647,6 +7668,18 @@ function simpandn_h($data, $data_det = null)
     $data     = $this->buang_kolom_belum_ada('tbl_debitnote_h', $data);
     $data_det = $this->buang_kolom_belum_ada('tbl_debitnote_det', $data_det);
 
+    // Sama dengan jalur Edit: nilai baris & totalnya dihitung ulang di server
+    // dengan satu aturan, jadi jumlah baris di cetakan selalu sama dengan
+    // Grand Total-nya. Lihat dn_bulatkan_nilai().
+    if (!empty($data_det) && !empty($data[0])) {
+        $hitung   = $this->dn_bulatkan_nilai($data_det,
+            isset($data[0]['from_curr']) ? $data[0]['from_curr'] : '',
+            isset($data[0]['to_curr'])   ? $data[0]['to_curr']   : '');
+        $data_det = $hitung['baris'];
+        if (array_key_exists('amount', $data[0]))   { $data[0]['amount']   = $hitung['total_value']; }
+        if (array_key_exists('eqv_curr', $data[0])) { $data[0]['eqv_curr'] = $hitung['total_eqv']; }
+    }
+
     // Cegah 2 user dapat nomor DN yang sama kalau create bersamaan: kunci sebentar,
     // generate ulang no_dn paling baru saat mau insert (bukan pakai nomor dari saat
     // halaman dibuka), baru lepas kunci setelah insert selesai.
@@ -10632,6 +10665,62 @@ function cari_data_doc_reverse($dt_dari_doc, $dt_sampai_doc, $id_customer, $doc_
         $hasil = $this->db->query("select a.no_dn no_document, tgl_dn tgl_document, ms.supplier customer, from_curr curr, a.amount total, a.customer id_customer from tbl_debitnote_h a INNER JOIN mastersupplier ms on ms.id_supplier = a.customer where tgl_dn >= '$dt_dari_doc' AND tgl_dn <= '$dt_sampai_doc' ".$where." AND a.status like '%APPROVED%' group by a.no_dn");
 
         return $hasil->result_array();
+    } elseif ($doc_type == 'PRI'){
+        // Proforma Invoice. SATU tabel untuk semua jenisnya (PI biasa, DP, CBD)
+        // - sama dengan layar approval-nya, lihat cari_proforma_invoice_second_approv().
+        //
+        // Nilainya ikut jenisnya: DP/CBD memakai nilai DP-nya (itu yang benar-benar
+        // ditagih di muka), PI biasa memakai totalnya.
+        //
+        // Mata uangnya tidak ada di kepala PI - diambil dari baris SO-nya,
+        // sama dengan laporan Proforma Invoice.
+        //
+        // TIDAK di-FORMAT: angka yang tampil di layar itu juga yang dikirim
+        // balik dan disimpan ke tbl_reverse_det.total. Pemisah ribuan membuat
+        // MySQL memotongnya jadi angka yang salah.
+        $tipe  = $this->_sql_tipe_pi('a');
+        $nilai = $this->_sql_nilai_dp('a');
+
+        $ikat = array($dt_dari_doc, $dt_sampai_doc);
+        $where = '';
+        if ($id_customer != 'ALL') {
+            $where = ' AND a.id_customer = ? ';
+            $ikat[] = $id_customer;
+        }
+
+        // PI yang UANGNYA SUDAH MASUK tidak ditawarkan. Reverse mengembalikan
+        // PI-nya ke POST - kalau alokasinya masih menempel, uang yang sudah
+        // dialokasikan jadi menggantung di dokumen yang tidak lagi disetujui.
+        // Alokasi yang sudah dibatalkan tidak dihitung.
+        $belum_dialokasikan = ($this->db->table_exists('tbl_alokasi_detail')
+            && $this->db->table_exists('tbl_alokasi'))
+            ? "AND NOT EXISTS (SELECT 1
+                                 FROM tbl_alokasi_detail k
+                           INNER JOIN tbl_alokasi al ON al.no_alk = k.no_alk
+                                WHERE k.no_ref = a.no_proforma_invoice
+                                  AND IFNULL(al.status, '') NOT LIKE 'CANCEL%')"
+            : '';
+
+        $hasil = $this->db->query("
+            SELECT a.no_proforma_invoice AS no_document,
+                   DATE_FORMAT(a.tgl_proforma_inv, '%Y-%m-%d') AS tgl_document,
+                   ms.supplier AS customer,
+                   IFNULL((SELECT MAX(d.curr) FROM tbl_invoice_proforma_detail_so d
+                            WHERE d.no_invoice_proforma = a.no_proforma_invoice), 'IDR') AS curr,
+                   ROUND(IF($tipe IN ('DP','CBD'), $nilai, a.total), 2) AS total,
+                   a.id_customer
+              FROM tbl_invoice_proforma AS a
+        INNER JOIN mastersupplier AS ms ON ms.Id_Supplier = a.id_customer
+             WHERE a.tgl_proforma_inv >= ? AND a.tgl_proforma_inv <= ?
+               AND IFNULL(a.status, '') LIKE '%APPROVED%'
+               AND IFNULL(a.status, '') NOT LIKE 'CANCEL%'
+               $where
+               $belum_dialokasikan
+          GROUP BY a.no_proforma_invoice
+          ORDER BY a.no_proforma_invoice
+        ", $ikat);
+
+        return $hasil->result_array();
     }
 
 }
@@ -10747,6 +10836,21 @@ function approve_doc_reverse($id)
         INNER JOIN tbl_reverse_det b ON b.doc_number = a.no_invoice
         SET a.status = 'POST'
         where b.rvs_number = '$rvs_number' ");
+
+    // Proforma Invoice kembali ke POST - status itu yang bisa dibatalkan &
+    // diperbaiki lagi di layar List Proforma Invoice.
+    //
+    // Tidak ada jurnal yang perlu dibalik: approval PI memang tidak menulis
+    // tbl_list_journal sama sekali (yang menulis jurnal itu alokasinya), jadi
+    // perulangan jurnal di bawah tidak akan menemukan apa-apa untuk nomor PI.
+    //
+    // Syarat statusnya ditulis supaya PI yang kebetulan sudah POST atau sudah
+    // CANCEL tidak ikut tersentuh kalau reversenya diproses dua kali.
+    $update_pi = $this->db->query("UPDATE tbl_invoice_proforma a
+        INNER JOIN tbl_reverse_det b ON b.doc_number = a.no_proforma_invoice
+        SET a.status = 'POST'
+        where b.rvs_number = ? AND IFNULL(a.status, '') LIKE '%APPROVED%' ",
+        array($rvs_number));
 
     $get_reff = $this->db->query("
         SELECT DISTINCT doc_number 
@@ -10962,6 +11066,82 @@ public function dn_baris_terkunci($row)
 // - Nomor DN hanya dibuat ulang (dengan kunci, sama seperti create) kalau
 //   profit center diganti; tabel yang menyimpan no_dn ikut diperbarui.
 // Hasil: array(status, message, no_dn).
+/**
+ * Hitung nilai tiap baris Debit Note + totalnya dengan SATU aturan.
+ *
+ * Dulu dua angka ini dihitung di tempat berbeda dan tidak pernah dicocokkan:
+ * tiap baris dibulatkan sendiri-sendiri di layar (crud-nag.js), sedangkan
+ * totalnya dijumlah mentah dulu baru dibulatkan di ujung. Selisihnya sesen,
+ * dan sesen itu yang bikin kolom Value di cetakan tidak bisa dijumlah -
+ * DN/NAG/1226/1176: tujuh barisnya jadi 744,20 padahal Grand Total-nya 744,19.
+ *
+ * Yang dipakai sebagai patokan TOTALNYA - itu yang benar: pelanggan ditagih
+ * satu nilai IDR, dikurskan sekali (13.698.370 / 18.407 = 744,19). Sisa
+ * pembulatan baris ditempelkan ke baris BERNILAI TERBESAR, karena di situ
+ * pengaruhnya paling kecil, supaya jumlah barisnya persis sama dengan
+ * totalnya - di cetakan per-baris maupun di cetakan yang barisnya digabung
+ * per Supplier Invoice (report_debit_note_det_memo).
+ *
+ * Pasangan mata uang yang tidak dikenal atau rate kosong tidak dikarang
+ * sendiri: nilai barisnya dibiarkan seperti yang dikirim layar.
+ *
+ * @param  array  $baris     baris detail (punya value, rate, amount)
+ * @param  string $from_curr mata uang nilai barisnya
+ * @param  string $to_curr   mata uang yang ditagihkan
+ * @return array  baris yang sudah dirapikan + total_value & total_eqv
+ */
+private function dn_bulatkan_nilai($baris, $from_curr, $to_curr)
+{
+    $dari = strtoupper(trim((string) $from_curr));
+    $ke   = strtoupper(trim((string) $to_curr));
+
+    $total_value = 0.0;   // jumlah Value (mata uang asal)
+    $mentah      = 0.0;   // jumlah hasil konversi SEBELUM dibulatkan
+    $bulat       = 0.0;   // jumlah angka yang nanti tercetak
+    $terbesar    = null;  // kunci baris bernilai terbesar
+    $nilai_besar = -1.0;
+
+    foreach ($baris as $i => $b) {
+        $value = (float) (isset($b['value']) ? $b['value'] : 0);
+        $rate  = (float) (isset($b['rate'])  ? $b['rate']  : 0);
+        $kirim = (float) (isset($b['amount']) ? $b['amount'] : 0);
+
+        if ($dari !== '' && $dari === $ke) {
+            $hasil = $value;
+        } elseif ($dari === 'IDR' && $ke === 'USD' && $rate > 0) {
+            $hasil = $value / $rate;
+        } elseif ($dari === 'USD' && $ke === 'IDR' && $rate > 0) {
+            $hasil = $value * $rate;
+        } else {
+            $hasil = $kirim;
+        }
+
+        if (array_key_exists('value', $b))  { $baris[$i]['value']  = round($value, 2); }
+        if (array_key_exists('amount', $b)) { $baris[$i]['amount'] = round($hasil, 2); }
+
+        $total_value += $value;
+        $mentah      += $hasil;
+        $bulat       += round($hasil, 2);
+
+        if (array_key_exists('amount', $b) && abs($hasil) > $nilai_besar) {
+            $nilai_besar = abs($hasil);
+            $terbesar    = $i;
+        }
+    }
+
+    $total_eqv = round($mentah, 2);
+    $selisih   = round($total_eqv - $bulat, 2);
+    if ($terbesar !== null && abs($selisih) >= 0.005) {
+        $baris[$terbesar]['amount'] = round($baris[$terbesar]['amount'] + $selisih, 2);
+    }
+
+    return array(
+        'baris'       => $baris,
+        'total_value' => round($total_value, 2),
+        'total_eqv'   => $total_eqv,
+    );
+}
+
 public function update_debitnote($id_dn, $header, $baris)
 {
     $lama = $this->get_debitnote_by_id($id_dn);
@@ -11047,12 +11227,15 @@ public function update_debitnote($id_dn, $header, $baris)
         return array('status' => false, 'message' => 'Detail is empty.');
     }
 
-    $total = 0;
-    $total_eqv = 0;
-    foreach ($final as $r) {
-        $total += (float) $r['value'];
-        $total_eqv += (float) $r['amount'];
-    }
+    // Nilai barisnya dihitung ulang di SINI, bukan dipercaya apa adanya dari
+    // layar - supaya baris & totalnya selalu memakai aturan yang sama dan
+    // kolom Value di cetakan benar-benar bisa dijumlah.
+    $hitung    = $this->dn_bulatkan_nilai($final,
+        isset($header['from_curr']) ? $header['from_curr'] : '',
+        isset($header['to_curr'])   ? $header['to_curr']   : '');
+    $final     = $hitung['baris'];
+    $total     = $hitung['total_value'];
+    $total_eqv = $hitung['total_eqv'];
 
     $kolom_header = array('tgl_dn', 'due_date', 'customer', 'attn', 'alamat', 'from_curr', 'to_curr', 'akun', 'profit_center', 'header1', 'header2', 'header3', 'header4', 'header5');
     $data_h = array();
