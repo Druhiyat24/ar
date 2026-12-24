@@ -283,6 +283,13 @@ body { overflow-y: scroll; }
                 </div>
                 <div class="col-sm-6">
                     <div class="d-flex justify-content-end align-items-center" style="gap:10px;">
+                        <?php if (login_event() === 'tahunbaru') : ?>
+                        <!-- ucapan edisi Januari (gaya di assets/nds/tahunbaru/nds-tahunbaru.css) -->
+                        <div class="thb-ucapan d-none d-lg-flex">
+                            <i class="fas fa-glass-cheers" aria-hidden="true"></i>
+                            <div><b>Wishing You a Successful <?= tahun_baru_angka(); ?>!</b><small>New Year, New Achievements</small></div>
+                        </div>
+                        <?php endif; ?>
                         <!-- Today's Change Log button -->
                         <button id="btn-change-log" type="button" class="btn btn-sm btn-outline-secondary"
                                 onclick="openChangeLogModal()"

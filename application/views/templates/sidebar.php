@@ -5,6 +5,12 @@
         <li class="nav-item">
             <a class="nav-link" data-widget="pushmenu" href="#" role="button"><i class="fas fa-bars"></i></a>
         </li>
+<?php if (login_event() === 'tahunbaru') : ?>
+        <!-- lencana edisi Januari (assets/nds/tahunbaru/nds-tahunbaru.css) -->
+        <li class="nav-item d-none d-sm-flex align-items-center">
+            <span class="thb-lencana" aria-hidden="true"><small>HAPPY NEW YEAR</small><b><?= tahun_baru_angka(); ?></b></span>
+        </li>
+<?php endif; ?>
 
     </ul>
 
@@ -245,6 +251,12 @@
 <?php if (login_event() === 'natal') : ?>
 <!-- hiasan edisi Desember/Natal (helpers/tampilan_helper.php) -->
 <link rel="stylesheet" href="<?= base_url('assets/nds/natal/nds-natal.css'); ?>?v=<?= @filemtime(FCPATH . 'assets/nds/natal/nds-natal.css'); ?>">
+<?php endif; ?>
+<?php if (login_event() === 'tahunbaru') : ?>
+<!-- hiasan edisi Januari/Tahun Baru (helpers/tampilan_helper.php) -->
+<link rel="stylesheet" href="<?= base_url('assets/nds/tahunbaru/nds-tahunbaru.css'); ?>?v=<?= @filemtime(FCPATH . 'assets/nds/tahunbaru/nds-tahunbaru.css'); ?>">
+<style>:root { --thb-tahun: "<?= tahun_baru_angka(); ?>"; }</style>
+<script src="<?= base_url('assets/nds/tahunbaru/nds-tahunbaru.js'); ?>?v=<?= @filemtime(FCPATH . 'assets/nds/tahunbaru/nds-tahunbaru.js'); ?>" defer></script>
 <?php endif; ?>
 
 <!-- Main Sidebar Container -->

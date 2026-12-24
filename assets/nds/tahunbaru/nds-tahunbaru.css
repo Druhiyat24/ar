@@ -1,0 +1,159 @@
+/* =====================================================================
+   SIDEBAR + NAVBAR NDS - EDISI JANUARI / TAHUN BARU (rancangan pemakai:
+   D:\File Project\login\navbar-sidebar AR.jpeg, 21 Des 2026).
+   Kembaran ap_dev/module/css/app-navbar-tahunbaru.css, disesuaikan dgn
+   tata letak AdminLTE ar_dev (sidebar kiri, navbar atas).
+
+   Dimuat views/templates/sidebar.php SESUDAH blok <style>-nya, hanya kalau
+   login_event() = 'tahunbaru' (helpers/tampilan_helper.php). Isi menu tidak
+   diubah. SVG-nya sama dgn ap_dev (scratchpad thb/nav_svg.py).
+   Angka tahun dari PHP (tahun_baru_angka()) lewat variabel --thb-tahun dan
+   lencana di navbar - tahun depan tidak perlu diganti.
+
+   Beda dgn edisi Natal: di rancangan ini navbar ikut NAVY (Natal: putih).
+   ===================================================================== */
+
+/* ---------- navbar: navy + kembang api samar, tinggi tetap 50px ---------- */
+.main-header.navbar {
+    background: url("nav-kembangapi.svg") repeat-x 0 2px / 620px 64px, #0b1a33 !important;
+    border-bottom: 0 !important;
+    box-shadow: inset 0 -3px 0 #dbaf34;
+}
+.main-header .nav-link,
+.main-header .nav-link i { color: #fff !important; text-shadow: 0 1px 2px rgba(0, 0, 0, .45); }
+
+/* untaian lampu emas di tepi atas navbar */
+.main-header.navbar::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 14px;
+    pointer-events: none;
+    z-index: 2;
+    background: url("nav-untaian-emas.svg") repeat-x 0 0 / auto 14px;
+}
+
+/* ---------- lencana "HAPPY NEW YEAR 2027" di sebelah tombol menu ---------- */
+.thb-lencana {
+    position: relative;
+    display: inline-flex; flex-direction: column; align-items: center;
+    margin: 7px 0 0 6px;
+    line-height: 1;
+    user-select: none;
+}
+.thb-lencana::before {          /* kembang api kecil di belakangnya */
+    content: "";
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 70px; height: 70px;
+    transform: translate(-50%, -50%);
+    background: url("kembangapi-besar.svg") center / contain no-repeat;
+    opacity: .28;
+    pointer-events: none;
+}
+.thb-lencana small {
+    position: relative;
+    font-size: 9px; font-weight: 800; letter-spacing: .08em;
+    color: #f6d77a;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+}
+.thb-lencana b {
+    position: relative;
+    margin-top: 2px;
+    padding: 1px 14px 2px;
+    font-size: 15px; font-weight: 900; letter-spacing: .04em;
+    color: #0b1a33;
+    background: linear-gradient(180deg, #fbe39a 0%, #e9b93a 55%, #c8901a 100%);
+    clip-path: polygon(0 0, 100% 0, 92% 50%, 100% 100%, 0 100%, 8% 50%);
+}
+
+/* ---------- bintang kilau di ikon user (tombol Logout paling kanan) ---------- */
+.main-header .fa-user { position: relative; }
+.main-header .fa-user::after {
+    content: "";
+    position: absolute;
+    left: .55em; top: -.55em;
+    width: .8em; height: .8em;
+    background: url("nav-bintang.svg") center / contain no-repeat;
+    filter: drop-shadow(0 0 3px rgba(255, 212, 94, .9));
+    pointer-events: none;
+}
+
+/* ---------- sidebar: bintang kecil samar di atas navy ---------- */
+.main-sidebar,
+.brand-link,
+.brand-link:hover {
+    background: url("nav-bintang-pola.svg") repeat 0 0 / 250px 220px, #0b1d4a !important;
+}
+
+/* ---------- dasar sidebar: fajar bersalju + kembang api + angka tahun ----------
+   Potongan dari latar login Januari, atasnya sudah dipudarkan ke navy -
+   dibuat scratchpad thb/sidebar_fajar.py. Hanya PC/laptop (>= 992px): di
+   sana sidebar setinggi layar; di HP sidebar ikut sepanjang halaman. */
+@media (min-width: 992px) {
+    .main-sidebar {
+        background:
+            url("nav-bintang-pola.svg") repeat 0 0 / 250px 220px,
+            url("sidebar-fajar.webp") center bottom / 100% auto no-repeat,
+            #0b1d4a !important;
+    }
+    /* menu yang panjang tetap bisa digulir sampai di atas pemandangan */
+    .main-sidebar .sidebar nav { padding-bottom: 230px; }
+    .nav-sidebar .nav-link,
+    .nav-sidebar .nav-header { text-shadow: 0 1px 3px rgba(5, 15, 40, .85); }
+
+    /* kembang api di langit tepat di atas pemandangan: kanvas BERGERAK dari
+       nds-tahunbaru.js, hanya 420px terbawah sidebar (gambar diam dulu diganti) */
+    .main-sidebar .thb-api-sidebar { top: auto; bottom: 0; height: 420px; }
+    /* angka tahun emas di atas salju, pojok kanan bawah.
+       AdminLTE memberi .main-sidebar::before lebar 250px - dikembalikan ke
+       auto, kalau tidak angkanya rata kiri & terpotong. */
+    .main-sidebar::before {
+        content: var(--thb-tahun, "");
+        position: absolute;
+        left: auto; right: 16px; bottom: 10px;
+        width: auto;
+        font: italic 900 34px/1 "Segoe UI", Arial, sans-serif;
+        letter-spacing: .02em;
+        background: linear-gradient(180deg, #fff1b8 0%, #f0c24a 45%, #b9800f 100%);
+        -webkit-background-clip: text; background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 1px 1px rgba(80, 50, 0, .55)) drop-shadow(0 0 6px rgba(255, 255, 255, .6));
+        pointer-events: none;
+        z-index: 2;
+    }
+    /* sidebar diciutkan (selebar ikon): hiasan dasar disembunyikan */
+    .sidebar-collapse .main-sidebar:not(:hover)::before,
+    .sidebar-collapse .main-sidebar:not(:hover) .thb-api-sidebar { display: none; }
+}
+
+/* ---------- kembang api BERGERAK (nds-tahunbaru.js) ----------
+   Kanvas ditempel skrip sebagai anak pertama navbar & sidebar. z-index -1:
+   di atas warna latar tapi di belakang menu (navbar 1034 & sidebar 1038
+   sudah punya z-index sendiri dari AdminLTE, jadi dropdown tidak terganggu). */
+.thb-api-mini {
+    position: absolute;
+    left: 0; top: 0;
+    width: 100%; height: 100%;
+    z-index: -1;
+    pointer-events: none;
+}
+/* HP/tablet: sidebar ikut sepanjang halaman & tanpa pemandangan -> tanpa kembang api */
+@media (max-width: 991.98px) {
+    .thb-api-sidebar { display: none; }
+}
+
+/* ---------- ucapan di Dashboard (sebelah tombol Change Log) ---------- */
+.thb-ucapan {
+    align-items: center; gap: 10px;
+    padding: 7px 16px 7px 12px;
+    background: #fff;
+    border-left: 4px solid #e5a913;
+    border-radius: 8px;
+    box-shadow: 0 4px 14px -6px rgba(11, 29, 74, .35);
+    line-height: 1.2;
+    white-space: nowrap;
+}
+.thb-ucapan > i { font-size: 18px; color: #c8901a; }
+.thb-ucapan b { display: block; font-size: 13.5px; font-weight: 700; color: #0b1d4a; }
+.thb-ucapan small { display: block; font-size: 11.5px; color: #5b6478; }

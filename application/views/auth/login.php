@@ -13,6 +13,8 @@ $salah = trim(strip_tags((string) $this->session->flashdata('message')));   // "
 $next  = auth_next_aman($this->input->get_post('next'));                    // halaman sebelum sesi habis
 // edisi Desember/Natal: lapisnya di views/auth/login_natal.php (lihat helpers/tampilan_helper.php)
 $natal = (login_event() === 'natal');
+// edisi Januari/Tahun Baru: lapisnya di views/auth/login_tahunbaru.php (logo tetap yang biasa)
+$thb = (login_event() === 'tahunbaru');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -432,8 +434,9 @@ body.anim-kilau .mn3-tombol::after { animation: mn3-kilau 6s ease-in-out 2.4s in
 }
 </style>
 </head>
-<body class="anim-masuk anim-awan anim-garis anim-butir anim-kilau<?= $natal ? ' ntl' : '' ?>">
+<body class="anim-masuk anim-awan anim-garis anim-butir anim-kilau<?= $natal ? ' ntl' : '' ?><?= $thb ? ' thb' : '' ?>">
 <?php if ($natal) { $this->load->view('auth/login_natal'); } ?>
+<?php if ($thb) { $this->load->view('auth/login_tahunbaru'); } ?>
 
 <!-- hiasan latar -->
 <div class="mn3-hias mn3-awan1"></div>
