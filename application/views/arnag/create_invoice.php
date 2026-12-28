@@ -281,6 +281,30 @@
   font-size: 12px;
   border-radius: 6px;
 }
+/* Kotak nominal diskon - lebih lebar dari kotak persen, karena isinya bisa
+   berjuta-juta ("1,234,567.89") sedangkan persen paling panjang "100". */
+.nag-skin .dn-table .form-control.ci-kecil-lebar { width: 112px; }
+/* Baris yang nilainya nol: nominal tidak bisa dihitung (bagi nol), jadi
+   kotaknya dimatikan - dibuat jelas mati, bukan kelihatan bisa diisi. */
+.nag-skin .dn-table .form-control.ci-kecil:disabled,
+.nag-skin .dn-table .form-control.ci-kecil[readonly] {
+  background: #f1f5f9; color: #94a3b8; cursor: not-allowed;
+}
+/* Sel diskon yang sedang DIBLOK - Ctrl+C / Ctrl+V / Ctrl+D bekerja pada
+   blok ini, jadi batasnya harus kelihatan jelas. */
+.nag-skin .dn-table .form-control.is-blok {
+  background: #e0ecff;
+  border-color: #2563eb;
+  box-shadow: inset 0 0 0 1px #2563eb;
+}
+/* Sel mati yang kebetulan masuk rentang blok: tetap terbaca mati. */
+.nag-skin .dn-table .form-control.is-blok:disabled { background: #e2e8f0; }
+/* Keterangan cara memblok - netral, bukan peringatan. */
+.nag-skin .ci-tip-blok {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+}
 .nag-skin .dn-table td.ci-angka { text-align: right; font-variant-numeric: tabular-nums; }
 .nag-skin .dn-table td.ci-tengah { text-align: center; }
 
@@ -1114,13 +1138,14 @@
                   <th class="text-right">Qty</th>
                   <th class="text-right">Unit Price</th>
                   <th class="text-right">Disc (%)</th>
+                  <th class="text-right">Disc Amount</th>
                   <th class="text-right">Total Price</th>
                   <th style="width:52px" class="dn-tengah">Action</th>
                 </tr>
               </thead>
               <tbody id="ci-tbody">
                 <tr>
-                  <td colspan="17">
+                  <td colspan="18">
                     <div class="ci-kosong">
                       <i class="fas fa-truck"></i>
                       <span>No SJ selected yet. Use &ldquo;Add SO&rdquo; to pick one.</span>
@@ -1133,12 +1158,25 @@
                   <td colspan="12" id="ci-foot-kiri"></td>
                   <td class="ci-angka" id="ci-foot-qty">0.00</td>
                   <td colspan="2"></td>
+                  <td class="ci-angka" id="ci-foot-disc">0.00</td>
                   <td class="ci-angka" id="ci-foot-total">0.00</td>
                   <td></td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          <!-- SJ satu invoice bisa ratusan baris dan diskonnya sering sama
+               untuk banyak baris sekaligus - jadi kotak diskon bisa diblok
+               seperti Excel. Caranya ditulis di sini supaya tidak perlu
+               ditebak. -->
+          <small class="ci-catatan-exim ci-tip-blok" id="ci-tip-blok"><i class="fas fa-table-cells"></i>
+            <b>Discount works like Excel.</b> Click a Disc cell and its value is
+            selected - type to replace it, <b>Delete</b> to clear it.
+            <b>Shift+click</b> or <b>Shift+&uarr;&darr;</b> selects a block
+            (<b>Ctrl+Shift+&darr;</b> selects down to the last row).
+            <b>Ctrl+C</b> copies, <b>Ctrl+V</b> pastes a column straight from Excel,
+            <b>Ctrl+D</b> fills the block with its top value,
+            <b>Delete</b> or <b>Backspace</b> clears it.</small>
         </div>
       </div>
 
@@ -1319,6 +1357,7 @@
                   <th class="text-right">Quantity Invoiced</th>
                   <th class="text-right">Unit Cost</th>
                   <th class="text-right">Disc (%)</th>
+                  <th class="text-right">Disc Amount</th>
                   <th class="text-right">Extended Line Total</th>
                   <th style="width:84px" class="dn-tengah">Action</th>
                 </tr>
@@ -1330,6 +1369,7 @@
                   <th class="text-right" id="ci-sum-qty">0</th>
                   <th></th>
                   <th></th>
+                  <th class="text-right" id="ci-sum-disc">0.00</th>
                   <th class="text-right" id="ci-sum-total">0.00</th>
                   <th></th>
                 </tr>
@@ -1585,12 +1625,13 @@
                 <th class="text-right">Qty</th>
                 <th class="text-right">Unit Price</th>
                 <th class="text-right">Disc (%)</th>
+                <th class="text-right">Disc Amount</th>
                 <th class="text-right">Total Price</th>
                 <th style="width:44px" class="dn-tengah"><input type="checkbox" id="ci-sj-cek-semua" title="Tick all"></th>
               </tr>
             </thead>
             <tbody id="ci-sj-body">
-              <tr><td colspan="17"><div class="ci-kosong"><i class="fas fa-truck"></i><span>Tick one or more SO above to see their SJ.</span></div></td></tr>
+              <tr><td colspan="18"><div class="ci-kosong"><i class="fas fa-truck"></i><span>Tick one or more SO above to see their SJ.</span></div></td></tr>
             </tbody>
           </table>
         </div>
@@ -1606,6 +1647,14 @@
              yang dicentang, baris bertanggal lain dikunci. -->
         <div class="ci-catatan-tgl" id="ci-sj-tgl-info" hidden></div>
         <div class="ci-pilih-info" id="ci-sj-info">No SJ ticked yet.</div>
+        <small class="ci-catatan-exim ci-tip-blok"><i class="fas fa-table-cells"></i>
+          <b>Discount works like Excel.</b> Click a Disc cell and its value is
+            selected - type to replace it, <b>Delete</b> to clear it.
+          <b>Shift+click</b> or <b>Shift+&uarr;&darr;</b> selects a block
+          (<b>Ctrl+Shift+&darr;</b> selects down to the last row).
+          <b>Ctrl+C</b> copies, <b>Ctrl+V</b> pastes a column straight from Excel,
+          <b>Ctrl+D</b> fills the block with its top value,
+            <b>Delete</b> or <b>Backspace</b> clears it.</small>
 
         <hr>
 
@@ -1807,7 +1856,12 @@
           </div>
           <div class="form-group col-md-6">
             <label for="ci-s-disc">Disc (%)</label>
+            <!-- Selama invoicenya punya baris SJ, diskon baris ini BUKAN
+                 ketikan: angkanya diturunkan dari diskon baris SJ warna yang
+                 sama, supaya satu invoice cuma punya satu sumber diskon. -->
             <input type="number" step="0.01" class="form-control ci-angka-input" id="ci-s-disc">
+            <small class="ci-catatan-exim ci-tip-blok" id="ci-s-disc-catatan" hidden><i class="fas fa-link"></i>
+              Taken from the discount on the SJ rows of this colour.</small>
           </div>
           <div class="form-group col-md-12">
             <label>Extended Line Total</label>

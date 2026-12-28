@@ -100,6 +100,217 @@
         var n = parseFloat(String(v === undefined || v === null ? '' : v).replace(/,/g, ''));
         return isNaN(n) ? 0 : n;
     }
+    /* ====================== Diskon: persen <-> nominal ==================
+     * Dua kotak per baris, isinya saling mengikuti. Yang DISIMPAN tetap
+     * cuma persennya (tbl_invoice_detail.disc) - kolomnya double, jadi
+     * nominal yang diketik kembali utuh waktu dokumennya dibuka lagi.
+     *
+     * Nominal per baris SELALU dibulatkan 2 angka, dan Summary menjumlah
+     * nominal yang sudah dibulatkan itu - bukan membulatkan jumlahnya.
+     * Dengan begitu kolom Disc Amount yang tercetak dijamin menjumlah pas
+     * ke baris Discount di total. Aturan yang sama dipakai perbaikan
+     * pembulatan Debit Note (dn_bulatkan_nilai di Model_nag).
+     * =================================================================== */
+
+    /** Baris bernilai nol tidak bisa dibagi: nominalnya tidak punya arti. */
+    function barisBernilai(totalPrice) {
+        return Math.abs(nilai(totalPrice)) > 0.0000001;
+    }
+    /** Persen -> nominal, dibulatkan ke sen. Persen dijaga 0-100. */
+    function diskonNominal(persen, totalPrice) {
+        var tp = nilai(totalPrice);
+        var p  = Math.max(0, Math.min(100, nilai(persen)));
+        return Math.round(p / 100 * tp * 100) / 100;
+    }
+    /** Nominal -> persen. Dijaga tidak melebihi nilai barisnya sendiri. */
+    function persenDariNominal(nominal, totalPrice) {
+        var tp = nilai(totalPrice);
+        if (!barisBernilai(tp)) { return 0; }
+        var n = Math.min(Math.max(0, nilai(nominal)), Math.abs(tp));
+        return n / tp * 100;
+    }
+    /**
+     * Persen untuk DIPAJANG - ekor pecahan binernya dipangkas.
+     *
+     * Nominal yang diketik menghasilkan persen seperti 30.000000000000004;
+     * yang dipajang 30. Yang tersimpan tetap angka penuhnya, jadi nominalnya
+     * tidak bergeser sesen pun.
+     */
+    function persenTampil(persen) {
+        var n = nilai(persen);
+        return n ? String(parseFloat(n.toFixed(6))) : '0';
+    }
+    /** Jumlah diskon satu daftar baris - dibulatkan per baris dulu. */
+    function jumlahDiskon(daftar) {
+        var j = 0;
+        (daftar || []).forEach(function (r) {
+            j += diskonNominal(r._disc !== undefined ? r._disc : r.disc, r.total_price);
+        });
+        return Math.round(j * 100) / 100;
+    }
+    /**
+     * NOMINAL diskon dikumpulkan per WARNA.
+     *
+     * Baris Invoice Summary disusun per warna, sedangkan diskon diisi per
+     * baris SJ - jadi yang dikumpulkan nominalnya, bukan persennya. Persen
+     * baru dihitung belakangan, dibagi nilai BARIS SUMMARY-nya sendiri;
+     * lihat selaraskanDiskonSum().
+     *
+     * Nominal tiap baris SJ dibulatkan dulu ke sen, jadi jumlah di sini
+     * sama persis dengan angka Discount yang tampil di rekap invoice.
+     */
+    function diskonPerWarna(daftar) {
+        var diskon = {}, total = 0, bernilai = 0;
+        (daftar || []).forEach(function (r) {
+            var w  = $.trim(String(r.color == null ? '' : r.color)).toUpperCase();
+            var tp = nilai(r.total_price);
+            diskon[w] = (diskon[w] || 0)
+                + diskonNominal(r._disc !== undefined ? r._disc : r.disc, tp);
+            total += diskonNominal(r._disc !== undefined ? r._disc : r.disc, tp);
+            bernilai += Math.abs(tp);
+        });
+        return {
+            diskon: diskon,
+            total: Math.round(total * 100) / 100,
+            ada: bernilai > 0
+        };
+    }
+    /**
+     * Dua kotak diskon satu baris.
+     *
+     * awalan memisahkan tabel utama ('ci') dari tabel di modal ('ci-sj'):
+     * yang di modal menyimpan ke r._disc (pilihan sementara), yang di tabel
+     * utama ke r.disc (isi invoice).
+     */
+    function kotakPersen(awalan, i, persen, kunci) {
+        return '<input type="text" class="form-control ci-kecil ' + awalan + '-disc" data-i="' + i + '"'
+            + ' value="' + persenTampil(persen) + '" inputmode="decimal" autocomplete="off"'
+            + (kunci ? ' readonly' : '') + '>';
+    }
+    function kotakNominal(awalan, i, persen, totalPrice, kunci) {
+        var kelas = 'form-control ci-kecil ci-kecil-lebar ' + awalan + '-disc-rp';
+        if (!barisBernilai(totalPrice)) {
+            return '<input type="text" class="' + kelas + '" data-i="' + i + '" value="" disabled'
+                + ' title="This row has no value, so no amount can be taken off it">';
+        }
+        return '<input type="text" class="' + kelas + '" data-i="' + i + '"'
+            + ' value="' + angka(diskonNominal(persen, totalPrice)) + '" inputmode="decimal"'
+            + ' autocomplete="off"' + (kunci ? ' readonly' : '') + '>';
+    }
+
+    /* ================= Blok sel diskon ala Excel =======================
+     * SJ satu invoice bisa ratusan baris dan diskonnya sering sama untuk
+     * banyak baris sekaligus. Mengetik satu per satu tidak masuk akal, jadi
+     * kotak diskon dipakai seperti sel Excel:
+     *
+     *   klik                      - pilih satu sel
+     *   Shift+klik / Shift+panah  - perluas bloknya (satu kolom saja)
+     *   Ctrl+Shift+panah          - perluas sampai ujung kolom
+     *   Ctrl+C                    - salin isi blok, satu nilai per baris
+     *   Ctrl+V                    - tempel; daftar dari Excel turun baris
+     *                               demi baris, satu nilai mengisi blok
+     *   Ctrl+D                    - isi blok dengan nilai sel teratasnya
+     *   Delete                    - kosongkan blok
+     *   Esc                       - lepas blok
+     *
+     * Yang dipakai POSISI sel di layar, bukan nomor barisnya di data: daftar
+     * SJ di modal bisa sedang disaring kotak pencarian, jadi yang kelihatan
+     * belum tentu berurutan di datanya.
+     *
+     * Kotak yang MATI (baris bernilai nol) tetap ikut dihitung posisinya -
+     * dengan begitu tempelan dari Excel tetap sebaris dengan asalnya - tapi
+     * tidak ikut terisi.
+     * =================================================================== */
+    var SEL_DISC = '.ci-disc, .ci-disc-rp, .ci-sj-disc, .ci-sj-disc-rp';
+    var blok = null;      // { tabel, kelas, dari, sampai } - posisi di layar
+
+    /** Tabel & kolom sebuah kotak diskon. null kalau bukan kotak diskon. */
+    function blokAsal($el) {
+        var kelas = ['ci-disc-rp', 'ci-disc', 'ci-sj-disc-rp', 'ci-sj-disc']
+            .filter(function (k) { return $el.hasClass(k); })[0];
+        if (!kelas) { return null; }
+        return {
+            tabel: kelas.indexOf('ci-sj-') === 0 ? '#ci-sj-body' : '#ci-tbody',
+            kelas: kelas
+        };
+    }
+    function blokKolom(asal) {
+        return $(asal.tabel).find('input.' + asal.kelas);
+    }
+    function blokUjung() {
+        return blok
+            ? [Math.min(blok.dari, blok.sampai), Math.max(blok.dari, blok.sampai)]
+            : [0, -1];
+    }
+    /** Berapa sel yang diblok di kolom ini - 0 kalau bloknya di kolom lain. */
+    function blokPanjang(asal) {
+        if (!blok) { return 0; }
+        if (asal && (asal.tabel !== blok.tabel || asal.kelas !== blok.kelas)) { return 0; }
+        return Math.abs(blok.sampai - blok.dari) + 1;
+    }
+    function blokGambar() {
+        $('input.is-blok').removeClass('is-blok');
+        if (!blok || blokPanjang() < 2) { return; }
+        var u = blokUjung();
+        blokKolom(blok).slice(u[0], u[1] + 1).addClass('is-blok');
+    }
+    function blokPasang($el, perluas) {
+        var asal = blokAsal($el);
+        if (!asal) { return; }
+        var p = blokKolom(asal).index($el);
+        if (p < 0) { return; }
+        if (perluas && blokPanjang(asal)) { blok.sampai = p; }
+        else { blok = { tabel: asal.tabel, kelas: asal.kelas, dari: p, sampai: p }; }
+        blokGambar();
+    }
+    /** Baris data di balik satu kotak - tabel utama & modal beda simpanannya. */
+    function blokBaris($el, tabel) {
+        var i = parseInt($el.data('i'), 10);
+        return tabel === '#ci-sj-body' ? sjCari[i] : inv.baris[i];
+    }
+    /** Tulis satu nilai ke satu kotak, lalu rapikan kotak pasangannya. */
+    function blokIsi($el, asal, teks) {
+        if (!$el.length || $el.prop('disabled') || $el.prop('readonly')) { return false; }
+        var r = blokBaris($el, asal.tabel);
+        if (!r) { return false; }
+        // Tempelan dari Excel bisa membawa pemisah ribuan, simbol mata uang,
+        // atau tanda persen - yang dipakai angkanya saja.
+        var v = nilai(String(teks).replace(/[^0-9.]/g, ''));
+        var d = asal.kelas.slice(-3) === '-rp'
+            ? persenDariNominal(v, r.total_price)
+            : Math.max(0, Math.min(100, v));
+        if (asal.tabel === '#ci-sj-body') { r._disc = d; } else { r.disc = d; }
+        var awalan = asal.tabel === '#ci-sj-body' ? 'ci-sj' : 'ci';
+        var $tr = $el.closest('tr');
+        $tr.find('.' + awalan + '-disc').val(persenTampil(d));
+        $tr.find('.' + awalan + '-disc-rp').not(':disabled')
+           .val(angka(diskonNominal(d, r.total_price)));
+        return true;
+    }
+    /** Tulis daftar nilai mulai dari posisi awal, lalu segarkan totalnya. */
+    function blokTulis(asal, awal, daftar) {
+        var $k = blokKolom(asal);
+        for (var i = 0; i < daftar.length && awal + i < $k.length; i++) {
+            blokIsi($k.eq(awal + i), asal, daftar[i]);
+        }
+        if (asal.tabel === '#ci-sj-body') { hitungModal(); return; }
+        $('#ci-foot-disc').text(angka(jumlahDiskon(inv.baris)));
+        hitungRingkasan();
+    }
+    /** Isi seluruh blok dengan satu nilai yang sama. */
+    function blokSeragam(asal, teks) {
+        var u = blokUjung(), daftar = [];
+        for (var i = u[0]; i <= u[1]; i++) { daftar.push(teks); }
+        blokTulis(asal, u[0], daftar);
+    }
+    /** Tempelan jadi daftar nilai - yang dipakai kolom pertama tiap barisnya. */
+    function blokPecah(teks) {
+        var b = String(teks).replace(/\r\n?/g, '\n').split('\n')
+            .map(function (x) { return x.split('\t')[0]; });
+        while (b.length && $.trim(b[b.length - 1]) === '') { b.pop(); }
+        return b;
+    }
+
     function kosongkanTabel($tbody, kolom, ikon, pesan) {
         $tbody.html('<tr><td colspan="' + kolom + '"><div class="ci-kosong">'
             + '<i class="fas ' + ikon + '"></i><span>' + pesan + '</span></div></td></tr>');
@@ -382,10 +593,14 @@
 
     /* ================= 1b. Booking yang datang dari Invoice EXIM ==========
      * Booking yang dibuat di menu Invoice EXIM sudah membawa baris SJ-nya
-     * sendiri. Barisnya dimuat apa adanya dan DIKUNCI - user tidak memilih
-     * ulang, tidak menghapus baris, dan tidak mengubah diskonnya. Booking yang
-     * dibuat di menu Book Invoice AR tidak punya baris ini, jadi layarnya
-     * bekerja seperti biasa (wajib Add SO).
+     * sendiri. Barisnya dimuat apa adanya dan PILIHANNYA dikunci - user tidak
+     * memilih ulang dan tidak menghapus baris. Booking yang dibuat di menu
+     * Book Invoice AR tidak punya baris ini, jadi layarnya bekerja seperti
+     * biasa (wajib Add SO).
+     *
+     * DISKONNYA tidak ikut dikunci: itu keputusan komersial waktu menagih,
+     * bukan isi kiriman. Yang benar-benar mengunci diskon cuma FIRST
+     * APPROVED (lihat kunciDokSaja()).
      * ===================================================================== */
     function muatSjExim(idBook) {
         inv.dariExim = false;
@@ -575,6 +790,13 @@
         $('#ci-so-cust').val($('#ci-customer').val());
         isiBuyerBawaan();
         if (inv.dariExim) { selaraskanModalUang(); }
+        // Diskon bisa diubah langsung di tabel, jadi salinan barisnya di modal
+        // disegarkan dulu - kalau tidak, Apply mengembalikan angka lama.
+        sjCari.forEach(function (sj) {
+            var ada = cariDiInvoice(sj);
+            if (ada) { sj._disc = nilai(ada.disc); }
+        });
+        gambarSj(sjCari);
         $('#ci-modal-so').modal('show');
 
         // Layar Edit: daftar SO-nya langsung diambil sekali, jadi SO milik
@@ -709,7 +931,7 @@
      */
     function cariSj(idSo) {
         var $b = $('#ci-sj-body');
-        if (!sjCari.length) { kosongkanTabel($b, 17, 'fa-spinner fa-spin', 'Loading...'); }
+        if (!sjCari.length) { kosongkanTabel($b, 18, 'fa-spinner fa-spin', 'Loading...'); }
 
         // cari_sj_ar = cari_sj / cari_sj_knitting yang sudah membuang SJ milik
         // booking Invoice EXIM. Booking EXIM belum menandai bppb sebagai "sudah
@@ -721,7 +943,7 @@
                 if (r && String(r.id_so) === String(idSo)) { $(this).prop('checked', false); }
             });
             if (!sjCari.length) {
-                kosongkanTabel($b, 17, 'fa-triangle-exclamation', 'Could not load the SJ rows. ' + sebabGagal(xhr));
+                kosongkanTabel($b, 18, 'fa-triangle-exclamation', 'Could not load the SJ rows. ' + sebabGagal(xhr));
             } else {
                 pesan('error', 'Could not load the SJ rows', sebabGagal(xhr));
             }
@@ -768,9 +990,10 @@
     }
 
     function gambarSj(daftar) {
+        blok = null;
         var $b = $('#ci-sj-body');
         if (!daftar.length) {
-            kosongkanTabel($b, 17, 'fa-truck', Object.keys(soDimuat).length
+            kosongkanTabel($b, 18, 'fa-truck', Object.keys(soDimuat).length
                 ? 'No SJ left for the ticked SO - they may already be invoiced.'
                 : 'Tick one or more SO above to see their SJ.');
             hitungModal();
@@ -793,8 +1016,8 @@
                 + '<td>' + teks(r.uom) + '</td>'
                 + '<td class="ci-angka">' + angka(r.qty) + '</td>'
                 + '<td class="ci-angka">' + angka(r.unit_price) + '</td>'
-                + '<td class="ci-angka"><input type="text" class="form-control ci-kecil ci-sj-disc" data-i="' + i + '"'
-                + ' value="' + (r._disc || 0) + '" inputmode="decimal" autocomplete="off"></td>'
+                + '<td class="ci-angka">' + kotakPersen('ci-sj', i, r._disc) + '</td>'
+                + '<td class="ci-angka">' + kotakNominal('ci-sj', i, r._disc, r.total_price) + '</td>'
                 + '<td class="ci-angka">' + angka(r.total_price) + '</td>'
                 + '<td class="dn-tengah"><input type="checkbox" class="ci-sj-cek" data-i="' + i + '"'
                 + (r._pilih ? ' checked' : '') + '></td>'
@@ -887,10 +1110,11 @@
         dipakai.forEach(function (r) {
             var tp = nilai(r.total_price);
             total += tp;
-            discount += nilai(r._disc !== undefined ? r._disc : r.disc) / 100 * tp;
+            discount += diskonNominal(r._disc !== undefined ? r._disc : r.disc, tp);
             qty += nilai(r.qty);
             n++;
         });
+        discount = Math.round(discount * 100) / 100;
 
         inv.dp = nilai($('#ci-m-dp').val());
         inv.dpcbd = nilai($('#ci-m-dpcbd').val());
@@ -1071,9 +1295,12 @@
 
     /* ===================== 4. Tabel detail di layar ===================== */
     function gambarBaris() {
+        // Barisnya digambar ulang - blok sel yang lama menunjuk sel yang
+        // sudah tidak ada.
+        blok = null;
         var $b = $('#ci-tbody');
         if (!inv.baris.length) {
-            kosongkanTabel($b, 17, 'fa-truck', 'No SJ selected yet. Use &ldquo;Add SO&rdquo; to pick one.');
+            kosongkanTabel($b, 18, 'fa-truck', 'No SJ selected yet. Use &ldquo;Add SO&rdquo; to pick one.');
             $('#ci-tfoot').prop('hidden', true);
         } else {
             $b.html(inv.baris.map(function (r, i) {
@@ -1092,7 +1319,12 @@
                     + '<td>' + teks(r.uom) + '</td>'
                     + '<td class="ci-angka">' + angka(r.qty) + '</td>'
                     + '<td class="ci-angka">' + angka(r.unit_price) + '</td>'
-                    + '<td class="ci-angka">' + angka(r.disc) + '</td>'
+                    // Diskon tetap bisa diisi walau barisnya datang dari
+                    // Invoice EXIM: yang dikunci di sana PILIHAN SJ-nya,
+                    // sedangkan diskon keputusan komersial waktu menagih.
+                    // Yang benar-benar mengunci cuma FIRST APPROVED.
+                    + '<td class="ci-angka">' + kotakPersen('ci', i, r.disc, DOK_SAJA) + '</td>'
+                    + '<td class="ci-angka">' + kotakNominal('ci', i, r.disc, r.total_price, DOK_SAJA) + '</td>'
                     + '<td class="ci-angka">' + angka(r.total_price) + '</td>'
                     + '<td class="dn-tengah">'
                     + (inv.dariExim
@@ -1106,6 +1338,7 @@
             var qty = 0, total = 0;
             inv.baris.forEach(function (r) { qty += nilai(r.qty); total += nilai(r.total_price); });
             $('#ci-foot-kiri').html('<b>' + inv.baris.length + '</b> SJ row' + (inv.baris.length > 1 ? 's' : ''));
+            $('#ci-foot-disc').text(angka(jumlahDiskon(inv.baris)));
             $('#ci-foot-qty').text(angka(qty));
             $('#ci-foot-total').text(angka(total));
             $('#ci-tfoot').prop('hidden', false);
@@ -1130,12 +1363,9 @@
     }
 
     function hitungRingkasan() {
-        var total = 0, discount = 0;
-        inv.baris.forEach(function (r) {
-            var tp = nilai(r.total_price);
-            total += tp;
-            discount += nilai(r.disc) / 100 * tp;
-        });
+        var total = 0;
+        inv.baris.forEach(function (r) { total += nilai(r.total_price); });
+        var discount = jumlahDiskon(inv.baris);
         var twot = total - discount - inv.dp - inv.dpcbd - inv.retur;
         var vat = twot * inv.vat;
 
@@ -1150,6 +1380,11 @@
         $('#ci-vat').val(angka(vat));
         $('#ci-grand').val(angka(twot + vat));
         $('#ci-vat-label').text(inv.vat ? '(' + Math.round(inv.vat * 100) + '%)' : '');
+
+        // Diskonnya ikut turun ke Invoice Summary - tabel itu milik Invoice
+        // EXIM, jadi angkanya harus bergerak bersama, bukan menyusul waktu
+        // disimpan.
+        gambarSum();
     }
 
     /* ======== 4b. Proforma Invoice yang memotong tagihan ================
@@ -2104,6 +2339,78 @@
         return q * c;
     }
 
+    /** Nominal diskon satu baris summary - dibulatkan per baris, seperti SJ. */
+    function sumDisc(r) {
+        return diskonNominal(r.disc, sumExt(r));
+    }
+
+    /**
+     * Turunkan diskon baris SJ ke baris Invoice Summary.
+     *
+     * Kolom disc di baris summary itulah yang membuat total_cm - nilai
+     * BERSIH per baris yang dibaca menu Invoice EXIM - jadi benar; lihat
+     * Model_nag::_rapikan_summary(), total_cm = qty x unit cost x (1 - disc).
+     * Selama diskonnya cuma tersimpan di rekap AR, baris EXIM-nya masih
+     * memakai nilai penuh dan kedua aplikasi membaca angka yang berbeda.
+     *
+     * Baris SJ yang jadi sumbernya, bukan sebaliknya: selama invoice ini
+     * punya baris SJ, disc baris summary tidak diketik sendiri melainkan
+     * ikut. Kalau invoicenya memang tidak punya baris SJ (dibuat dari WS
+     * saja), disc EXIM dibiarkan apa adanya - tidak ada yang bisa dipakai
+     * menggantikannya.
+     */
+    function selaraskanDiskonSum() {
+        if (!inv.sumExport || !inv.sum.length) { return; }
+        var d = diskonPerWarna(inv.baris);
+        if (!d.ada) { return; }
+
+        var warna = inv.sum.map(function (r) {
+            return $.trim(String(r.color_name == null ? '' : r.color_name)).toUpperCase();
+        });
+
+        // Pembaginya nilai BARIS SUMMARY, bukan nilai baris SJ. Dua-duanya
+        // seharusnya sama, tapi unit cost baris summary sudah dibulatkan 4
+        // angka - kalau yang dipakai nilai SJ, jumlah nominalnya meleset
+        // dari Discount di rekap invoice.
+        var nilaiW = {};
+        inv.sum.forEach(function (r, i) {
+            nilaiW[warna[i]] = (nilaiW[warna[i]] || 0) + sumExt(r);
+        });
+
+        // NOMINAL tiap baris dulu, persennya belakangan.
+        //
+        // Warna yang tidak ada di baris SJ - mis. baris EMB yang ditambahkan
+        // tim AR - tidak ikut didiskon. Diskon invoice sudah habis dibagi ke
+        // warna yang memang ditagih; menambahkannya lagi di sini membuat
+        // jumlah diskon baris MELEBIHI Discount di rekapnya.
+        var dipakai = {};
+        inv.sum.forEach(function (r, i) {
+            var w = warna[i];
+            var pot = (d.diskon[w] && nilaiW[w])
+                ? Math.round(d.diskon[w] * sumExt(r) / nilaiW[w] * 100) / 100 : 0;
+            dipakai[w] = (dipakai[w] || 0) + pot;
+            r._pot = pot;
+        });
+
+        // Satu warna yang terpecah jadi beberapa baris: tiap barisnya
+        // dibulatkan ke sen sendiri-sendiri, jadi jumlahnya bisa meleset
+        // sesen. Selisihnya ditanggung baris TERAKHIR warna itu - aturan
+        // yang sama dengan perbaikan pembulatan Debit Note.
+        for (var i = inv.sum.length - 1; i >= 0; i--) {
+            var w = warna[i];
+            if (dipakai[w] === undefined || !d.diskon[w]) { continue; }
+            var sisa = Math.round((d.diskon[w] - dipakai[w]) * 100) / 100;
+            if (sisa) { inv.sum[i]._pot = Math.round((inv.sum[i]._pot + sisa) * 100) / 100; }
+            delete dipakai[w];
+        }
+
+        inv.sum.forEach(function (r) {
+            var ext = sumExt(r);
+            r.disc = ext ? Math.max(0, Math.min(100, r._pot / ext * 100)) : 0;
+            delete r._pot;
+        });
+    }
+
     /** Ambil Invoice Summary booking ini. Dipanggil tiap booking berganti. */
     function muatSummary() {
         var id = parseInt($('#ci-id-inv').val(), 10) || 0;
@@ -2131,23 +2438,28 @@
         $('#ci-sum-card').prop('hidden', !inv.sumExport);
         if (!inv.sumExport) { return; }
 
+        selaraskanDiskonSum();
+
         var $b = $('#ci-sum-tbody').empty();
         $('#ci-sum-kosongkan').prop('disabled', DOK_SAJA || !inv.sum.length);
         $('#ci-sum-tambah').prop('disabled', DOK_SAJA);
         $('#ci-sum-kaki').prop('hidden', !inv.sum.length);
 
         if (!inv.sum.length) {
-            kosongkanTabel($b, 10, 'fa-list-ol',
+            kosongkanTabel($b, 11, 'fa-list-ol',
                 'No summary row yet. Use “Add Data” to add one.');
             return;
         }
 
         var jmlQty = 0;
         var jmlExt = 0;
+        var jmlPot = 0;
         $b.html(inv.sum.map(function (r, i) {
             var ext = sumExt(r);
+            var pot = sumDisc(r);
             jmlQty += parseFloat(String(r.qty_invoiced).replace(/,/g, '')) || 0;
             jmlExt += ext;
+            jmlPot += pot;
             return '<tr>'
                 + '<td class="dn-tengah"><b>' + (i + 1) + '</b></td>'
                 + '<td>' + teks(r.color_code) + '</td>'
@@ -2156,7 +2468,8 @@
                 + '<td>' + teks(r.total_pieces_unit) + '</td>'
                 + '<td class="ci-angka">' + angka(r.qty_invoiced) + '</td>'
                 + '<td class="ci-angka">' + angka(r.unit_cost_cm, 4) + '</td>'
-                + '<td class="ci-angka">' + angka(r.disc) + '</td>'
+                + '<td class="ci-angka">' + persenTampil(r.disc) + '</td>'
+                + '<td class="ci-angka">' + angka(pot) + '</td>'
                 + '<td class="ci-angka">' + angka(ext) + '</td>'
                 + '<td class="dn-tengah">'
                 + '  <button type="button" class="btn btn-primary btn-sm ci-sum-ubah"'
@@ -2169,6 +2482,7 @@
         }).join(''));
 
         $('#ci-sum-qty').text(angka(jmlQty));
+        $('#ci-sum-disc').text(angka(Math.round(jmlPot * 100) / 100));
         $('#ci-sum-total').text(angka(jmlExt));
     }
 
@@ -2179,6 +2493,12 @@
             $(sel).val(r[PETA_SUM[sel]]);
         });
         if (!$.trim(String($('#ci-s-unit').val() || ''))) { $('#ci-s-unit').val('PCS'); }
+        // Diskonnya milik baris SJ - di sini cuma dipajang, supaya satu
+        // invoice tidak punya dua sumber diskon yang bisa berbeda.
+        var ikutSj = diskonPerWarna(inv.baris).ada;
+        $('#ci-s-disc').prop('readonly', ikutSj)
+            .attr('title', ikutSj ? 'Comes from the discount on the SJ rows' : '');
+        $('#ci-s-disc-catatan').prop('hidden', !ikutSj);
         hitungSumExt();
         $('#ci-sum-judul').text(i >= 0 ? 'Edit Summary Row ' + (i + 1) : 'Add Summary Row');
         $('#ci-modal-sum').modal('show');
@@ -3018,13 +3338,182 @@
             aturKunciTanggal();
             hitungModal();
         });
+        /* Dua kotak diskon, dua arah. Kotak yang SEDANG DIKETIK tidak pernah
+           ditulis ulang - kalau ditimpa, kursornya melompat tiap ketukan.
+           Yang disegarkan cuma pasangannya; keduanya baru dirapikan waktu
+           kotaknya ditinggalkan (change). */
         $('#ci-sj-body').on('input', '.ci-sj-disc', function () {
             var r = sjCari[parseInt($(this).data('i'), 10)];
             if (!r) { return; }
-            var d = nilai($(this).val());
-            r._disc = Math.max(0, Math.min(100, d));
+            r._disc = Math.max(0, Math.min(100, nilai($(this).val())));
+            $(this).closest('tr').find('.ci-sj-disc-rp').not(':disabled')
+                .val(angka(diskonNominal(r._disc, r.total_price)));
             hitungModal();
         });
+        $('#ci-sj-body').on('input', '.ci-sj-disc-rp', function () {
+            var r = sjCari[parseInt($(this).data('i'), 10)];
+            if (!r) { return; }
+            r._disc = persenDariNominal($(this).val(), r.total_price);
+            $(this).closest('tr').find('.ci-sj-disc').val(persenTampil(r._disc));
+            hitungModal();
+        });
+        $('#ci-sj-body').on('change', '.ci-sj-disc, .ci-sj-disc-rp', function () {
+            var r = sjCari[parseInt($(this).data('i'), 10)];
+            if (!r) { return; }
+            var $tr = $(this).closest('tr');
+            $tr.find('.ci-sj-disc').val(persenTampil(r._disc));
+            $tr.find('.ci-sj-disc-rp').not(':disabled')
+               .val(angka(diskonNominal(r._disc, r.total_price)));
+        });
+
+        /* Kotak yang sama di tabel utama - isinya langsung jadi isi invoice. */
+        $('#ci-tbody').on('input', '.ci-disc', function () {
+            var r = inv.baris[parseInt($(this).data('i'), 10)];
+            if (!r) { return; }
+            r.disc = Math.max(0, Math.min(100, nilai($(this).val())));
+            $(this).closest('tr').find('.ci-disc-rp').not(':disabled')
+                .val(angka(diskonNominal(r.disc, r.total_price)));
+            $('#ci-foot-disc').text(angka(jumlahDiskon(inv.baris)));
+            hitungRingkasan();
+        });
+        $('#ci-tbody').on('input', '.ci-disc-rp', function () {
+            var r = inv.baris[parseInt($(this).data('i'), 10)];
+            if (!r) { return; }
+            r.disc = persenDariNominal($(this).val(), r.total_price);
+            $(this).closest('tr').find('.ci-disc').val(persenTampil(r.disc));
+            $('#ci-foot-disc').text(angka(jumlahDiskon(inv.baris)));
+            hitungRingkasan();
+        });
+        $('#ci-tbody').on('change', '.ci-disc, .ci-disc-rp', function () {
+            var r = inv.baris[parseInt($(this).data('i'), 10)];
+            if (!r) { return; }
+            var $tr = $(this).closest('tr');
+            $tr.find('.ci-disc').val(persenTampil(r.disc));
+            $tr.find('.ci-disc-rp').not(':disabled')
+               .val(angka(diskonNominal(r.disc, r.total_price)));
+        });
+        /* ---- blok sel diskon ala Excel ---- */
+        var blokDariMouse = false;
+        $(document).on('mousedown', SEL_DISC, function (e) {
+            blokDariMouse = true;
+            setTimeout(function () { blokDariMouse = false; }, 0);
+            if (!e.shiftKey) { blokPasang($(this), false); return; }
+            // Tanpa ini browser menyeleksi teks dari sel ke sel.
+            e.preventDefault();
+            this.focus();
+            blokPasang($(this), true);
+        });
+        // Fokus yang datang dari Tab atau panah juga memindahkan jangkarnya;
+        // yang datang dari klik sudah diurus mousedown di atas.
+        $(document).on('focus', SEL_DISC, function () {
+            if (blokDariMouse) { return; }
+            blokPasang($(this), false);
+        });
+        /* Sel diskon dipakai seperti sel Excel: begitu dipilih, angkanya
+           langsung tersorot. Mengetik menimpa angkanya, Delete atau
+           Backspace mengosongkannya - tanpa perlu menghapus angka lama
+           satu per satu dulu.
+           
+           Tanpa ini, mengklik sel lalu menekan Delete tidak melakukan apa
+           pun: kursornya mendarat di ujung angka, dan di situ memang tidak
+           ada huruf yang bisa dihapus.
+           
+           select()-nya ditunda satu putaran. Kalau dipanggil langsung,
+           mouseup yang datang sesudahnya membatalkan sorotannya dan cuma
+           meninggalkan kursor. */
+        $(document).on('focus', SEL_DISC, function () {
+            var el = this;
+            setTimeout(function () {
+                if (document.activeElement === el && !el.readOnly && !el.disabled) {
+                    el.select();
+                }
+            }, 0);
+        });
+        $(document).on('keydown', SEL_DISC, function (e) {
+            var asal = blokAsal($(this));
+            if (!asal) { return; }
+            var $k = blokKolom(asal);
+            var p = $k.index($(this));
+
+            if (e.key === 'Escape') { blok = null; blokGambar(); return; }
+
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                var arah = e.key === 'ArrowDown' ? 1 : -1;
+                e.preventDefault();
+                if (!e.shiftKey) {
+                    // Panah biasa pindah sel - di kotak isian, panah
+                    // atas/bawah memang tidak dipakai untuk apa pun.
+                    var $n = $k.eq(Math.max(0, Math.min($k.length - 1, p + arah)));
+                    if ($n.length && !$n.prop('disabled')) {
+                        $n.trigger('focus').trigger('select');
+                    }
+                    return;
+                }
+                if (!blokPanjang(asal)) {
+                    blok = { tabel: asal.tabel, kelas: asal.kelas, dari: p, sampai: p };
+                }
+                blok.sampai = (e.ctrlKey || e.metaKey)
+                    ? (arah > 0 ? $k.length - 1 : 0)
+                    : Math.max(0, Math.min($k.length - 1, blok.sampai + arah));
+                blokGambar();
+                if ($k.eq(blok.sampai).length) {
+                    $k.eq(blok.sampai)[0].scrollIntoView({ block: 'nearest' });
+                }
+                return;
+            }
+
+            if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+                e.preventDefault();
+                if (DOK_SAJA || blokPanjang(asal) < 2) { return; }
+                blokSeragam(asal, $.trim(String($k.eq(blokUjung()[0]).val() || '')));
+                return;
+            }
+
+            // Delete & Backspace sama-sama mengosongkan blok: di papan ketik
+            // laptop tombol Delete-nya sering cuma ada lewat Fn, jadi yang
+            // dipakai orang Backspace.
+            //
+            // Keduanya cuma diambil alih kalau bloknya LEBIH DARI SATU sel -
+            // di satu sel keduanya tetap menghapus huruf seperti kotak isian
+            // biasa.
+            if ((e.key === 'Delete' || e.key === 'Backspace')
+                && !DOK_SAJA && blokPanjang(asal) > 1) {
+                e.preventDefault();
+                blokSeragam(asal, '0');
+            }
+        });
+        $(document).on('copy', SEL_DISC, function (e) {
+            var asal = blokAsal($(this));
+            var cb = e.originalEvent && e.originalEvent.clipboardData;
+            if (!asal || !cb || blokPanjang(asal) < 2) { return; }
+            var $k = blokKolom(asal), u = blokUjung(), isi = [];
+            for (var i = u[0]; i <= u[1]; i++) {
+                // Tanpa pemisah ribuan, supaya Excel membacanya sebagai angka.
+                isi.push($k.eq(i).prop('disabled') ? '' : String(nilai($k.eq(i).val())));
+            }
+            e.preventDefault();
+            cb.setData('text/plain', isi.join('\n'));
+        });
+        $(document).on('paste', SEL_DISC, function (e) {
+            var asal = blokAsal($(this));
+            var cb = e.originalEvent && e.originalEvent.clipboardData;
+            if (!asal || !cb || DOK_SAJA) { return; }
+            var daftar = blokPecah(cb.getData('text') || '');
+            var banyak = blokPanjang(asal) > 1;
+            // Satu nilai ke satu sel: tempelan biasa, biar browser yang urus.
+            if (daftar.length < 2 && !banyak) { return; }
+            e.preventDefault();
+            if (daftar.length < 2) { blokSeragam(asal, daftar[0] || '0'); return; }
+            var $k = blokKolom(asal);
+            var p = $k.index($(this));
+            blokTulis(asal, p, daftar);
+            blok = {
+                tabel: asal.tabel, kelas: asal.kelas, dari: p,
+                sampai: Math.min($k.length - 1, p + daftar.length - 1)
+            };
+            blokGambar();
+        });
+
         $('#ci-sj-filter').on('input', function () {
             var q = $.trim($(this).val()).toLowerCase();
             if (!q) { gambarSj(sjCari); return; }
@@ -3160,8 +3649,11 @@
         $('#ci-btn-kembali').on('click', function () { window.location.href = URL_LIST; });
 
         // Isian angka: cuma digit & titik.
-        $(document).on('keypress', '.ci-num, .ci-sj-disc', function (e) {
+        $(document).on('keypress',
+            '.ci-num, .ci-sj-disc, .ci-sj-disc-rp, .ci-disc, .ci-disc-rp', function (e) {
             var c = e.which;
+            // Ctrl+C / Ctrl+V / Ctrl+D dipakai blok sel - jangan ikut disaring.
+            if (e.ctrlKey || e.metaKey) { return true; }
             if (c === 8 || c === 0 || c === 13) { return true; }
             return (c >= 48 && c <= 57) || c === 46;
         });
@@ -3226,6 +3718,10 @@
         $('#ci-bank, #ci-type-so, #ci-pph').prop('disabled', true).trigger('change.select2');
         $('#ci-dp, #ci-dpcbd, #ci-retur').prop('readonly', true).removeClass('ci-bisa-isi');
         $('#ci-tbody .ci-buang').prop('disabled', true).attr('title', 'The invoice is already first approved');
+        $('#ci-tbody .ci-disc, #ci-tbody .ci-disc-rp')
+            .prop('readonly', true).attr('title', 'The invoice is already first approved');
+        // Kotaknya sudah mati - keterangan cara memblok cuma menyesatkan.
+        $('#ci-tip-blok').prop('hidden', true);
         $('#ci-kirim-tambah, #ci-kirim-kosongkan').prop('disabled', true);
         $('#ci-kirim-tbody .ci-kirim-ubah, #ci-kirim-tbody .ci-kirim-buang').prop('disabled', true);
 
