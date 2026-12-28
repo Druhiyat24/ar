@@ -5,8 +5,8 @@ defined('BASEPATH') or exit('No direct script access allowed');
    SAKLAR EDISI DESEMBER / NATAL & JANUARI / TAHUN BARU
    (kembaran ap_dev/tampilan.php)
 
-   LOGIN_EVENT  'auto'      = ikut tanggal: 1-30 DESEMBER edisi Natal,
-                              31 DESEMBER s/d 31 JANUARI edisi Tahun Baru
+   LOGIN_EVENT  'auto'      = ikut tanggal: 1-27 DESEMBER edisi Natal,
+                              28 DESEMBER s/d 31 JANUARI edisi Tahun Baru
                               (login + hiasan sidebar/navbar), tanggal lain biasa
                 'natal'     = paksa edisi Natal
                 'tahunbaru' = paksa edisi Tahun Baru
@@ -35,7 +35,7 @@ if (!function_exists('login_event')) {
         $kini  = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
         $bulan = (int) $kini->format('n');
         $tgl   = (int) $kini->format('j');
-        if ($bulan === 12 && $tgl === 31) { return 'tahunbaru'; } // malam tahun baru
+        if ($bulan === 12 && $tgl >= 28) { return 'tahunbaru'; } // mulai 28 Des
         if ($bulan === 12) { return 'natal'; }
         if ($bulan === 1)  { return 'tahunbaru'; }
         return 'original';
